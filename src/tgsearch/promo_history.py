@@ -7,6 +7,7 @@ import json
 import os
 import re
 import statistics
+import sys
 import unicodedata
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass
@@ -126,6 +127,31 @@ def load_source_ids(sources_file: Path | None) -> set[int]:
                 ids.add(int(raw[4:]))
             else:
                 ids.add(abs(int(raw)))
+    return ids
+
+
+async def resolve_source_ids(client, sources_file: Path | None) -> set[int]:
+    """Bare chat IDs of every source line: numeric IDs as-is, @usernames and links resolved.
+
+    Usernames go through ``get_input_entity``, which reads the session cache before asking
+    Telegram. A source that cannot be resolved is skipped with a warning.
+    """
+    ids = load_source_ids(sources_file)
+    for raw in read_sources(sources_file):
+        if raw.lstrip("-").isdigit():
+            continue
+        try:
+            peer = await client.get_input_entity(coerce_chat(raw))
+        except Exception as exc:  # unknown username, chat not joined, flood wait
+            print(
+                f"promo_history: skipping source {raw!r}: {type(exc).__name__}",
+                file=sys.stderr,
+                flush=True,
+            )
+            continue
+        peer_id = getattr(peer, "channel_id", None) or getattr(peer, "chat_id", None)
+        if peer_id is not None:
+            ids.add(int(peer_id))
     return ids
 
 
@@ -422,7 +448,7 @@ async def fetch_history_with_client(
     sources_file: Path | None,
 ) -> list[HistoryEntry]:
     since = datetime.now(timezone.utc) - timedelta(hours=hours)
-    source_ids = load_source_ids(sources_file)
+    source_ids = await resolve_source_ids(client, sources_file)
     limit = 120 if hours <= 24 else (250 if hours <= 168 else (320 if hours <= 720 else 420))
 
     high_targets: list[tuple[promo_menu.Alert, watch.Profile]] = []
@@ -586,7 +612,7 @@ async def audit_alert_with_client(
 ) -> dict:
     """Collect real matched AND rejected channel posts (last 180d) for AI alert review."""
     since = datetime.now(timezone.utc) - timedelta(days=180)
-    source_ids = load_source_ids(sources_file)
+    source_ids = await resolve_source_ids(client, sources_file)
     queries = _broad_audit_queries(alert)
 
     high_alert = promo_menu.Alert(

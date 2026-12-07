@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security problem privately
+    url: https://github.com/lsstomas/telegram-smart-search/security/advisories/new
+    about: Vulnerabilities go here, not in public issues.

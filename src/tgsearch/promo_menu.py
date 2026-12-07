@@ -139,6 +139,10 @@ HOME = keyboard(
     (("📡 Canais monitorados", "channels"),),
 )
 BACK = keyboard((("↩️ Voltar", "home"),))
+AI_OFF_NOTICE = (
+    "A IA está desligada nesta instância. Ela é opcional: para ativar, defina "
+    "TGSEARCH_AI_CMD no arquivo de ambiente do bot (veja o README)."
+)
 
 
 def _send_home(bot: Bot, message_id: int | None = None) -> None:
@@ -575,6 +579,9 @@ def _prompt_new_alert_confirmation(
     put(db, "ceiling", str(ceiling_cents))
     put(db, "step", "confirm")
     put(db, "ai_suggestion", "")
+    if not promo_ai.enabled():
+        _send_plain_confirmation(bot, label, ceiling_cents, None)
+        return
 
     loading = bot.message(
         (
@@ -632,13 +639,19 @@ def _prompt_new_alert_confirmation(
         )
         return
 
+    _send_plain_confirmation(bot, label, ceiling_cents, mid)
+
+
+def _send_plain_confirmation(
+    bot: Bot, label: str, ceiling_cents: int, message_id: int | None
+) -> None:
     bot.message(
         (
             "<b>CONFIRMAR NOVO ALERTA</b>\n\n"
             f"📦 <b>Produto:</b> {escape(label)}\n"
             f"🎯 <b>Teto:</b> {money(ceiling_cents)}"
         ),
-        message_id=mid,
+        message_id=message_id,
         reply_markup=keyboard(
             (("✅ Confirmar", "confirm"), ("📝 Texto puro", "confirm_raw")),
             (("❌ Cancelar", "home"),),
@@ -686,6 +699,9 @@ def _suggest_filters_for_existing(
 ) -> None:
     from . import promo_ai
 
+    if not promo_ai.enabled():
+        filter_menu(bot, alert, message_id, AI_OFF_NOTICE)
+        return
     bot.message(
         (
             "<b>FILTROS DO ALERTA</b>\n\n"
@@ -740,7 +756,21 @@ def _suggest_filters_for_existing(
     )
 
 
+def _send_ai_off(bot: Bot, message_id: int | None) -> None:
+    bot.message(
+        f"<b>REVISAR / OTIMIZAR ALERTA</b>\n\n<blockquote>{escape(AI_OFF_NOTICE)}</blockquote>",
+        message_id=message_id,
+        reply_markup=keyboard((("🏠 Menu", "home_new"),)),
+        **HTML_OPTS,
+    )
+
+
 def _send_review_picker(db: sqlite3.Connection, bot: Bot, message_id: int | None) -> None:
+    from . import promo_ai
+
+    if not promo_ai.enabled():
+        _send_ai_off(bot, message_id)
+        return
     items = alerts(db)
     if not items:
         bot.message(
@@ -773,6 +803,9 @@ def _run_alert_review(
 ) -> None:
     from . import promo_ai, promo_history
 
+    if not promo_ai.enabled():
+        _send_ai_off(bot, None)
+        return
     alert = next((a for a in alerts(db) if a.id == alert_id), None)
     if alert is None:
         bot.message("⚠️ Alerta não encontrado.", reply_markup=HOME, **HTML_OPTS)
@@ -784,7 +817,7 @@ def _run_alert_review(
             f"📦 <b>Produto:</b> {escape(alert.label)}\n"
             f"🎯 <b>Teto atual:</b> {money(alert.ceiling)}\n\n"
             "<blockquote>🤖 Analisando últimos 6 meses dos seus canais e "
-            "revisando filtros com Gemini 4 Neon…</blockquote>"
+            "revisando filtros com IA…</blockquote>"
         ),
         **HTML_OPTS,
     )

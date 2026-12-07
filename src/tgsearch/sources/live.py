@@ -143,6 +143,15 @@ class ChatHit:
         return sum(self.hits.values())
 
 
+def marked_id(chat: ChatInfo) -> int:
+    """The ID as Telethon and the Bot API write it: -100... for channels, -ID for groups."""
+    if chat.kind in ("channel", "supergroup"):
+        return -(10**12 + chat.id)
+    if chat.kind == "group":
+        return -chat.id
+    return chat.id
+
+
 def _info(entity: Any) -> ChatInfo:
     return ChatInfo(
         id=int(entity.id),
@@ -216,6 +225,8 @@ async def _check(client: Any) -> dict[str, int]:
     counts = {"channel": 0, "supergroup": 0, "group": 0, "user": 0}
     async for dialog in client.iter_dialogs():
         counts[chat_kind(dialog.entity)] += 1
+    me = await client.get_me()
+    counts["account_id"] = int(getattr(me, "id", 0) or 0)
     return counts
 
 
@@ -225,7 +236,10 @@ def check_session(
     interactive: bool = False,
     creds: Credentials | None = None,
 ) -> dict[str, int]:
-    """Connect, log in if allowed, and count dialogs by kind (no names are returned)."""
+    """Connect, log in if allowed, count dialogs by kind and return the account's own ID.
+
+    No chat names are returned.
+    """
     return _run(_check, session, interactive, creds)
 
 

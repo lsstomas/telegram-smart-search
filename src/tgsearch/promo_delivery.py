@@ -239,7 +239,8 @@ def deliver(db: sqlite3.Connection, bot: Bot) -> None:
             if entry is None:
                 return
             offer = Offer(**json.loads(entry[1]))
-            now = db.execute("SELECT unixepoch()").fetchone()[0]
+            # unixepoch() needs SQLite 3.38+; Ubuntu 22.04 ships 3.37.
+            now = db.execute("SELECT CAST(strftime('%s', 'now') AS INTEGER)").fetchone()[0]
             deliver_offer(db, bot, offer, now)
             db.execute("DELETE FROM promo_outbox WHERE id = ?", (entry[0],))
 

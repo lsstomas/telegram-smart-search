@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=61"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -7,12 +7,30 @@ name = "telegram-smart-search"
 version = "0.1.0"
 description = "Search Telegram offer channels locally and export prices, payment terms and coupons to CSV"
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Luis Felipe" }]
 requires-python = ">=3.10"
 dependencies = []
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Operating System :: POSIX :: Linux",
+    "Environment :: Console",
+]
+
+[project.urls]
+Homepage = "https://github.com/lsstomas/telegram-smart-search"
+Issues = "https://github.com/lsstomas/telegram-smart-search/issues"
 
 [project.optional-dependencies]
 live = ["telethon>=1.30"]
-dev = ["pytest>=7", "ruff>=0.4"]
+# ruff is pinned to one minor release so a new formatter style never breaks CI by surprise;
+# Dependabot proposes the upgrade.
+dev = ["pytest>=7", "ruff>=0.17,<0.18"]
 
 [project.scripts]
 tgsearch = "tgsearch.cli:main"

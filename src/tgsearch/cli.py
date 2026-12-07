@@ -107,6 +107,16 @@ def _add_days(p: argparse.ArgumentParser) -> None:
     )
 
 
+def _add_watch_chats(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--chat", action="append", help="group or channel, repeatable")
+    p.add_argument(
+        "--sources",
+        type=Path,
+        help="file with one chat per line (default with no --chat: $TGSEARCH_SOURCES, "
+        "then ~/.config/tgsearch-watch/sources)",
+    )
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="tgsearch",
@@ -254,15 +264,11 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--until", type=_date, help="window end, inclusive (default now)")
         p.add_argument("--out", type=Path, help="report directory")
     watch = sub.add_parser("watch", help="check selected chats once and send a private GPU digest")
-    watch.add_argument(
-        "--chat", action="append", required=True, help="group or channel, repeatable"
-    )
+    _add_watch_chats(watch)
     watch.add_argument("--state", type=Path, required=True, help="persistent SQLite database")
     _add_session(watch)
     wlive = sub.add_parser("watch-live", help="stream selected chats in real time (1-3s delay)")
-    wlive.add_argument(
-        "--chat", action="append", required=True, help="group or channel, repeatable"
-    )
+    _add_watch_chats(wlive)
     wlive.add_argument("--state", type=Path, required=True, help="persistent SQLite database")
     _add_session(wlive)
     menu = sub.add_parser("promo-menu", help="serve the private PromoBot configuration menu")
@@ -320,17 +326,24 @@ def _cmd_auth(args: argparse.Namespace) -> int:
         f"{counts['channel']} channels, {counts['supergroup']} supergroups, "
         f"{counts['group']} groups, {counts['user']} private chats (not read)."
     )
+    if counts.get("account_id"):
+        print(
+            f"Your Telegram user ID is {counts['account_id']} "
+            "(use it as TGSEARCH_BOT_CHAT_ID to receive PromoBot alerts on this account)."
+        )
     return 0
 
 
 def _cmd_chats(args: argparse.Namespace) -> int:
-    from .sources.live import discover_chats, list_chats
+    from .sources.live import discover_chats, list_chats, marked_id
 
+    # IDs are printed marked (-100... for channels and supergroups), the form that --chat
+    # and the PromoBot sources file accept.
     out = sys.stdout
     if not args.queries:
         for chat in list_chats(args.session, include_groups=args.include_groups):
             name = f"@{chat.username}" if chat.username else ""
-            print(f"{chat.id}\t{chat.kind}\t{name}\t{chat.title}", file=out)
+            print(f"{marked_id(chat)}\t{chat.kind}\t{name}\t{chat.title}", file=out)
         return 0
     hits = discover_chats(
         args.queries,
@@ -345,7 +358,7 @@ def _cmd_chats(args: argparse.Namespace) -> int:
         latest = hit.latest.date().isoformat() if hit.latest else ""
         per = ";".join(f"{q}={n}" for q, n in hit.hits.items())
         name = f"@{chat.username}" if chat.username else ""
-        print(f"{hit.total}\t{latest}\t{chat.id}\t{chat.kind}\t{name}\t{chat.title}\t{per}")
+        print(f"{hit.total}\t{latest}\t{marked_id(chat)}\t{chat.kind}\t{name}\t{chat.title}\t{per}")
     return 0
 
 
@@ -456,12 +469,32 @@ def _cmd_report(args: argparse.Namespace) -> int:
     return 0
 
 
+def _watch_chats(args: argparse.Namespace) -> list[str]:
+    """--chat values plus the --sources file; with neither, the default sources file."""
+    from .credentials import LiveConfigError
+    from .promo_history import read_sources, resolve_sources_file
+
+    chats = list(args.chat or [])
+    if args.sources is not None:
+        if not args.sources.is_file():
+            raise LiveConfigError(f"sources file not found: {args.sources}")
+        chats.extend(read_sources(args.sources))
+    elif not chats:
+        chats = read_sources(None)
+    if not chats:
+        where = resolve_sources_file(None) or "~/.config/tgsearch-watch/sources"
+        raise LiveConfigError(
+            f"no chats to watch: pass --chat or --sources, or list them in {where}"
+        )
+    return list(dict.fromkeys(chats))
+
+
 def _cmd_watch(args: argparse.Namespace) -> int:
     from asyncio import run
 
     from .watch import run as watch
 
-    run(watch(args.chat, args.state, args.session))
+    run(watch(_watch_chats(args), args.state, args.session))
     return 0
 
 
@@ -470,7 +503,7 @@ def _cmd_watch_live(args: argparse.Namespace) -> int:
 
     from .watch import run_live
 
-    run(run_live(args.chat, args.state, args.session))
+    run(run_live(_watch_chats(args), args.state, args.session))
     return 0
 
 

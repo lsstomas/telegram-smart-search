@@ -1,0 +1,47 @@
+# PromoBot menu: answers your private chat with your bot (alerts, history, AI review).
+#
+# This is a systemd --user unit; %h is your home directory. Install both units with:
+#   mkdir -p ~/.config/systemd/user
+#   cp deploy/systemd/promobot-*.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now promobot-watch promobot-menu
+#   sudo loginctl enable-linger "$USER"    # keep them running after you log out
+#
+# ExecStart expects tgsearch at ~/.local/bin/tgsearch (a symlink to the virtualenv's
+# script, see "Deploy on a VPS" in README.md). Change the path if you installed elsewhere.
+
+[Unit]
+Description=tgsearch PromoBot menu (private bot chat)
+Documentation=https://github.com/lsstomas/telegram-smart-search#deploy-on-a-vps
+
+[Service]
+Type=simple
+UMask=0077
+Environment=PYTHONUNBUFFERED=1
+Environment=TGSEARCH_SESSION=%h/.local/share/tgsearch-watch/account
+EnvironmentFile=%h/.config/tgsearch-watch/promobot.env
+ExecStart=%h/.local/bin/tgsearch promo-menu --state %h/.local/share/tgsearch-watch/watch.sqlite3 --sources %h/.config/tgsearch-watch/sources
+Restart=on-failure
+RestartSec=5
+
+# Hardening that works in user units without privileges (checked on systemd 252).
+NoNewPrivileges=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+
+# Optional filesystem sandbox. In a user unit these settings only take effect together
+# with PrivateUsers=yes (without it systemd ignores them), and that needs unprivileged
+# user namespaces. Where those are blocked (Ubuntu 23.10+ restricts them with AppArmor),
+# the unit can fail to start with status=226/NAMESPACE: leave the block commented there.
+# If you set TGSEARCH_AI_CMD, add the AI CLI's own state directory to ReadWritePaths
+# (for example %h/.gemini for the Gemini CLI).
+#PrivateUsers=yes
+#ProtectSystem=strict
+#ProtectHome=read-only
+#ReadWritePaths=%h/.local/share/tgsearch-watch %h/.config/tgsearch-watch
+#PrivateTmp=yes
+
+[Install]
+WantedBy=default.target

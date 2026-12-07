@@ -1,12 +1,31 @@
-"""Automated AI filter suggestions and deep alert reviews using the local agy CLI."""
+"""Optional AI filter suggestions and alert reviews through a user-chosen command.
+
+The AI step is off unless a command is available. Contract for ``TGSEARCH_AI_CMD``:
+
+* The value is a command line (split like a shell would, but never run through a shell).
+* The prompt is written to the command's standard input as UTF-8.
+* The command prints its answer on standard output and exits with status 0. The answer
+  must contain one JSON object (a ```json fence around it is fine).
+* It runs in an empty temporary directory, with tgsearch's own secrets (bot token,
+  Telegram API credentials, ntfy settings) removed from its environment.
+
+Legacy behaviour is kept byte for byte: when ``TGSEARCH_AI_CMD`` is unset, an ``agy``
+executable at ``~/.local/bin/agy`` or on ``PATH`` is used, and a value that names only an
+``agy`` executable is also run the legacy way (prompt in ``--print=``, model and effort
+from ``TGSEARCH_AI_MODEL`` and ``TGSEARCH_AI_EFFORT``). ``TGSEARCH_DISABLE_AI=1`` turns the
+whole feature off.
+"""
 
 from __future__ import annotations
 
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
+import sys
+import tempfile
 from collections.abc import Sequence
 from dataclasses import dataclass
 from decimal import Decimal
@@ -18,6 +37,20 @@ from .textutil import normalize
 DEFAULT_MODEL = "gemini-4-neon-medium"
 DEFAULT_EFFORT = "medium"
 DEFAULT_TIMEOUT = 45
+SUGGEST_TIMEOUT = 40
+REVIEW_TIMEOUT = 55
+MIN_TIMEOUT, MAX_TIMEOUT = 5, 600
+# Never hand tgsearch's own secrets to a third-party command.
+SCRUBBED_ENV = (
+    "TGSEARCH_PROMOBOT_TOKEN",
+    "TGSEARCH_BOT_TOKEN",
+    "TGSEARCH_BOT_CHAT_ID",
+    "TELEGRAM_API_ID",
+    "TELEGRAM_API_HASH",
+    "NTFY_URL",
+    "NTFY_TOPIC",
+    "TGSEARCH_NTFY_TOPIC",
+)
 
 
 @dataclass(frozen=True)
@@ -40,14 +73,60 @@ class AlertReview:
     suggested_ceiling: int  # centavos (0 = keep current)
 
 
-def _resolve_agy() -> str | None:
+@dataclass(frozen=True)
+class AICommand:
+    argv: tuple[str, ...]
+    legacy_agy: bool  # agy CLI: prompt goes in --print=, model/effort flags are added
+
+
+def _is_agy(executable: str) -> bool:
+    return Path(executable).name == "agy"
+
+
+def resolve_command() -> AICommand | None:
+    """The AI command to run, or None when the feature is off or nothing is installed."""
+    if os.getenv("TGSEARCH_DISABLE_AI", "").strip() == "1":
+        return None
     configured = os.getenv("TGSEARCH_AI_CMD", "").strip()
-    if configured:
-        return configured if Path(configured).is_file() else shutil.which(configured)
-    local_bin = Path.home() / ".local/bin/agy"
-    if local_bin.is_file():
-        return str(local_bin)
-    return shutil.which("agy")
+    if not configured:
+        local_bin = Path.home() / ".local/bin/agy"
+        found = str(local_bin) if local_bin.is_file() else shutil.which("agy")
+        return AICommand((found,), legacy_agy=True) if found else None
+    if Path(configured).is_file():  # a bare path, possibly with spaces
+        parts = [configured]
+    else:
+        try:
+            parts = shlex.split(configured)
+        except ValueError:
+            return None
+        if not parts:
+            return None
+        found = parts[0] if Path(parts[0]).is_file() else shutil.which(parts[0])
+        if not found:
+            return None
+        parts[0] = found
+    return AICommand(tuple(parts), legacy_agy=len(parts) == 1 and _is_agy(parts[0]))
+
+
+def enabled() -> bool:
+    """Whether AI suggestions and reviews can run (a command is configured and found)."""
+    return resolve_command() is not None
+
+
+def _timeout(default: int) -> int:
+    raw = os.getenv("TGSEARCH_AI_TIMEOUT", "").strip()
+    if not raw.isdigit():
+        return default
+    return max(MIN_TIMEOUT, min(MAX_TIMEOUT, int(raw)))
+
+
+def _child_env() -> dict[str, str]:
+    return {key: value for key, value in os.environ.items() if key not in SCRUBBED_ENV}
+
+
+def _warn(message: str) -> None:
+    # Never print the prompt or the command's output: both can hold message text.
+    print(f"promo_ai: {message}", file=sys.stderr, flush=True)
 
 
 def _extract_json(raw: str) -> dict | None:
@@ -72,17 +151,11 @@ def _extract_json(raw: str) -> dict | None:
         return None
 
 
-def _run_agy(prompt: str, *, timeout: int = DEFAULT_TIMEOUT) -> dict | None:
-    if os.getenv("TGSEARCH_DISABLE_AI", "").strip() == "1":
-        return None
-    agy = _resolve_agy()
-    if not agy:
-        return None
+def _agy_argv(agy: str, prompt: str, timeout: int) -> list[str]:
     model = os.getenv("TGSEARCH_AI_MODEL", DEFAULT_MODEL).strip() or DEFAULT_MODEL
     effort = os.getenv("TGSEARCH_AI_EFFORT", DEFAULT_EFFORT).strip() or DEFAULT_EFFORT
     print_timeout = f"{max(20, timeout - 5)}s"
-
-    cmd = [
+    return [
         agy,
         "--model",
         model,
@@ -93,21 +166,53 @@ def _run_agy(prompt: str, *, timeout: int = DEFAULT_TIMEOUT) -> dict | None:
         print_timeout,
         f"--print={prompt}",
     ]
+
+
+def _run_ai(prompt: str, *, timeout: int = DEFAULT_TIMEOUT) -> dict | None:
+    command = resolve_command()
+    if command is None:
+        return None
+    timeout = _timeout(timeout)
+    name = Path(command.argv[0]).name
     try:
-        proc = subprocess.run(
-            cmd,
-            cwd="/tmp",
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
+        if command.legacy_agy:
+            proc = subprocess.run(
+                _agy_argv(command.argv[0], prompt, timeout),
+                cwd="/tmp",
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                check=False,
+                env=_child_env(),
+            )
+        else:
+            with tempfile.TemporaryDirectory(prefix="tgsearch-ai-") as workdir:
+                proc = subprocess.run(
+                    list(command.argv),
+                    cwd=workdir,
+                    input=prompt,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=timeout,
+                    check=False,
+                    env=_child_env(),
+                )
+    except subprocess.TimeoutExpired:
+        _warn(f"{name} did not answer within {timeout}s")
+        return None
+    except (OSError, subprocess.SubprocessError) as exc:
+        _warn(f"could not run {name}: {type(exc).__name__}")
         return None
     if proc.returncode != 0:
+        _warn(f"{name} exited with status {proc.returncode}")
         return None
-    return _extract_json(proc.stdout)
+    data = _extract_json(proc.stdout)
+    if data is None:
+        _warn(f"{name} printed no JSON object")
+    return data
 
 
 def _clean_terms(raw: object, *, forbidden: set[str] | None = None, limit: int = 12) -> list[str]:
@@ -158,8 +263,8 @@ def _build_prompt(product: str, ceiling_cents: int) -> str:
 
 
 def suggest_filters(product: str, ceiling_cents: int) -> FilterSuggestion | None:
-    """Invoke local agy CLI to suggest aliases, exclude terms, and minimum plausible price."""
-    data = _run_agy(_build_prompt(product, ceiling_cents), timeout=40)
+    """Ask the AI command for aliases, exclude terms, and a minimum plausible price."""
+    data = _run_ai(_build_prompt(product, ceiling_cents), timeout=SUGGEST_TIMEOUT)
     if not data:
         return None
 
@@ -262,9 +367,9 @@ def review_alert(
     cfg: dict,
     audit_data: dict,
 ) -> AlertReview | None:
-    """Run a deep AI audit of an existing alert using real channel data + agy (Neon Medium)."""
+    """Run an AI audit of an existing alert using real channel posts as evidence."""
     prompt = _build_review_prompt(label, product_key, ceiling_cents, cfg, audit_data)
-    data = _run_agy(prompt, timeout=55)
+    data = _run_ai(prompt, timeout=REVIEW_TIMEOUT)
     if not data:
         return None
 

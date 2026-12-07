@@ -158,6 +158,9 @@ class FakeClient:
     async def get_entity(self, chat):
         return channel(id=1, username=str(chat).lstrip("@"), title=str(chat))
 
+    async def get_me(self):
+        return SimpleNamespace(id=4242, first_name="Me")
+
     def iter_dialogs(self):
         async def gen():
             for d in self.dialogs:
@@ -269,4 +272,4 @@ def test_check_counts_dialogs_by_kind():
         SimpleNamespace(entity=SimpleNamespace(id=2, first_name="Ana")),
     ]
     counts = asyncio.run(live._check(FakeClient(dialogs=dialogs)))
-    assert counts == {"channel": 1, "supergroup": 0, "group": 0, "user": 1}
+    assert counts == {"channel": 1, "supergroup": 0, "group": 0, "user": 1, "account_id": 4242}

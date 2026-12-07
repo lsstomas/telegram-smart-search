@@ -476,7 +476,10 @@ class PromoBotTests(unittest.TestCase):
             min_price=60000,
             tip="Evita coolers baratos e PCs montados.",
         )
-        with mock.patch.object(promo_ai, "suggest_filters", return_value=fake_sugg):
+        with (
+            mock.patch.object(promo_ai, "enabled", return_value=True),
+            mock.patch.object(promo_ai, "suggest_filters", return_value=fake_sugg),
+        ):
             promo_menu.handle_action(self.db, self.bot, "new", 60)
             promo_menu.handle(
                 self.db,
@@ -711,7 +714,10 @@ class PromoBotTests(unittest.TestCase):
             min_price=70000,
             suggested_ceiling=165000,
         )
-        with mock.patch.object(promo_ai, "review_alert", return_value=fake_rev):
+        with (
+            mock.patch.object(promo_ai, "enabled", return_value=True),
+            mock.patch.object(promo_ai, "review_alert", return_value=fake_rev),
+        ):
             promo_menu.handle_action(self.db, self.bot, f"review_run:{rx.id}", 90)
             self.assertIn("REVISÃO DO ALERTA (IA)", self.bot.messages[-1][0])
             promo_menu.handle_action(self.db, self.bot, f"review_apply:{rx.id}:all", 91)

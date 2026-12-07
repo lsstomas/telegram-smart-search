@@ -827,6 +827,36 @@ async def _handle_job(
         promo_jobs.fail(db, job_id, str(exc))
 
 
+async def _resolve_monitored(client: Any, chats: Sequence[str]) -> dict[int, tuple[Any, str, str]]:
+    """Open every chat to watch, skipping (with a warning) the ones this account cannot see.
+
+    A chat the account has not joined, or a mistyped username, must not stop the others
+    from being watched, nor make the service restart in a loop.
+    """
+    from telethon import errors
+
+    monitored: dict[int, tuple[Any, str, str]] = {}
+    for chat in chats:
+        try:
+            entity = await client.get_entity(coerce_chat(chat))
+        except errors.FloodWaitError:
+            raise
+        except (ValueError, errors.RPCError) as exc:
+            print(f"watch-live: skipping chat {chat!r}: {type(exc).__name__}", file=sys.stderr)
+            continue
+        kind = chat_kind(entity)
+        if kind == "user":
+            raise LiveConfigError("--chat must identify a Telegram group or channel")
+        chat_key = f"{'group' if kind == 'group' else 'channel'}:{entity.id}"
+        monitored[int(entity.id)] = (entity, kind, chat_key)
+    if not monitored:
+        raise LiveConfigError(
+            "none of the chats to watch could be opened: check the chat list and that "
+            "this account has joined them"
+        )
+    return monitored
+
+
 async def run_live(chats: Sequence[str], state: Path, session: Path | None) -> None:
     """Keep one Telethon connection open and deliver qualifying offers in real time (1-3s)."""
     from telethon import events
@@ -858,14 +888,7 @@ async def run_live(chats: Sequence[str], state: Path, session: Path | None) -> N
                 pass
 
         async with open_client(resolve(), session or default_session_path()) as client:
-            monitored: dict[int, tuple[Any, str, str]] = {}
-            for chat in chats:
-                entity = await client.get_entity(coerce_chat(chat))
-                kind = chat_kind(entity)
-                if kind == "user":
-                    raise LiveConfigError("--chat must identify a Telegram group or channel")
-                chat_key = f"{'group' if kind == 'group' else 'channel'}:{entity.id}"
-                monitored[int(entity.id)] = (entity, kind, chat_key)
+            monitored = await _resolve_monitored(client, chats)
 
             print(
                 f"watch-live online: monitoring {len(monitored)} chats in real time",
