@@ -39,7 +39,6 @@ last 60 posts. Busy groups (hundreds of posts a day) are fine: the bot only aler
 |---|---|---|---|---|
 | Achadinhos do dia 👻 | [@Achadinhosdodja](https://t.me/Achadinhosdodja) | `-1003825677668` | group | ~236/day |
 | Caça ofertas👨‍💻 | [@PromosDiariamente1](https://t.me/PromosDiariamente1) | `-1003646858151` | group | ~754/day |
-| Achados com Valeria Lima | private: invite only | `-1004437980009` | group | ~492/day |
 | JN OFERTAS & CUPONS | private: invite only | `-1003511243236` | group | ~1368/day |
 | JN ACHOU PRA VOCÊ | private: invite only | `-1003343881425` | group | ~1368/day |
 | 🛍️ Garimpo de Ofertas | private: invite only | `-1003780242697` | group | ~120/day |
@@ -103,8 +102,6 @@ works for anyone who has joined the chats. Private chats use the numeric ID.
 @Achadinhosdodja
 # Caça ofertas👨‍💻
 @PromosDiariamente1
-# Achados com Valeria Lima
--1004437980009
 # JN OFERTAS & CUPONS
 -1003511243236
 # JN ACHOU PRA VOCÊ
