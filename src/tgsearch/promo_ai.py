@@ -31,14 +31,14 @@ from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
 
+from . import promo_tuning
 from .report_html import brl
 from .textutil import normalize
 
 DEFAULT_MODEL = "gemini-4-neon-medium"
 DEFAULT_EFFORT = "medium"
 DEFAULT_TIMEOUT = 45
-SUGGEST_TIMEOUT = 40
-REVIEW_TIMEOUT = 55
+TUNE_TIMEOUT = 75  # per AI round; prompts now carry real posts
 MIN_TIMEOUT, MAX_TIMEOUT = 5, 600
 # Never hand tgsearch's own secrets to a third-party command.
 SCRUBBED_ENV = (
@@ -54,23 +54,38 @@ SCRUBBED_ENV = (
 
 
 @dataclass(frozen=True)
-class FilterSuggestion:
-    exclude: list[str]
-    min_price: int  # centavos (0 = disabled)
-    tip: str
-    aliases: list[str] = ()  # type: ignore[assignment]
+class Proposal:
+    """A rule the AI proposes, already cleaned (full lists, not changes)."""
 
-
-@dataclass(frozen=True)
-class AlertReview:
-    status: str  # "otimo" | "pode_melhorar" | "atencao"
-    summary: str
-    market_note: str
     aliases: list[str]
     exclude: list[str]
     include: list[str]
-    min_price: int  # centavos
+    min_price: int  # centavos (0 = disabled)
     suggested_ceiling: int  # centavos (0 = keep current)
+    status: str  # "otimo" | "pode_melhorar" | "atencao"
+    summary: str
+    market_note: str
+
+    def filters(self, base: dict) -> dict:
+        cfg = dict(base)
+        cfg["aliases"] = list(self.aliases)
+        cfg["exclude"] = list(self.exclude)
+        cfg["include"] = list(self.include)
+        cfg["min_price"] = self.min_price
+        return cfg
+
+
+@dataclass
+class TuneResult:
+    """The AI's final rule and what it does with the user's real posts, before and after."""
+
+    proposal: Proposal
+    filters: dict
+    before: promo_tuning.Evaluation
+    after: promo_tuning.Evaluation
+    rounds: int
+    corpus_size: int
+    period: str = ""
 
 
 @dataclass(frozen=True)
@@ -232,124 +247,37 @@ def _clean_terms(raw: object, *, forbidden: set[str] | None = None, limit: int =
     return out
 
 
-def _build_prompt(product: str, ceiling_cents: int) -> str:
-    ceiling_str = brl(Decimal(ceiling_cents) / 100)
-    return (
-        "Você configura filtros anti-ruído para um monitor de ofertas de canais brasileiros "
-        "do Telegram.\n"
-        f'Produto alvo: "{product}"\n'
-        f"Preço teto do usuário: {ceiling_str}\n\n"
-        "Responda APENAS com um objeto JSON válido (sem markdown, sem texto extra) no formato:\n"
-        '{"aliases": ["var1", "var2"], "exclude": ["termo1", "termo2"], "min_price": 500, '
-        '"tip": "resumo curto em português"}\n\n'
-        "Regras:\n"
-        "- aliases: de 0 a 4 variações alternativas curtas de busca caso o nome tenha hífen, "
-        "marca opcional ou código de modelo (ex: para 'Parafusadeira TB-21PX', use "
-        "['tb-21px', 'tb 21px', 'tb21px']; para 'Philips SHP9500', use ['shp9500', 'shp 9500']). "
-        "Use só termos bem específicos que identifiquem o produto sem gerar lixo.\n"
-        "- exclude: de 4 a 10 palavras/expressões curtas em minúsculas e sem acento para bloquear "
-        "falsos positivos comuns desse produto em canais de promoção (ex: acessórios, capas, "
-        "kits/PCs montados, modelos/variantes erradas, usados/seminovos). Nunca inclua "
-        "palavras que fazem parte do próprio produto alvo nem palavras soltas que aparecem "
-        "em títulos reais (ex: nunca use 'cooler' sozinho pois CPUs dizem "
-        "'sem cooler' — prefira 'water cooler'/'air cooler'; para acessórios "
-        "baratos confie no min_price).\n"
-        "- min_price: inteiro em reais (sem centavos) abaixo do qual uma oferta desse produto "
-        "quase certamente é acessório ou erro (use cerca de 25% a 40% do teto, ou 0 se o teto "
-        "for menor que R$ 150).\n"
-        "- tip: 1 frase curta em português (até 130 caracteres) explicando o que os bloqueios "
-        "evitam."
-    )
+MATCHING_RULES = (
+    "Como o monitor compara textos (siga à risca):\n"
+    "- Um post casa com o alerta se tiver TODAS as palavras do nome, ou TODAS as palavras de "
+    "uma das variações (aliases). Sem acento e sem diferença de maiúsculas.\n"
+    "- Cada palavra casa pelo COMEÇO da palavra do post: 'capa' também pega 'capacidade', "
+    "'note' pega 'notebook'. Para bloquear, prefira expressões ('capa protetora').\n"
+    "- Números: '9000', '9.000' e '9 000' são iguais; '9k' é diferente (o monitor acrescenta "
+    "as formas com k sozinho). Um número solto não casa com parcelas ('12' não pega '12x').\n"
+    "- include: TODAS as palavras obrigatórias precisam aparecer. Use pouco: anúncios omitem "
+    "detalhes.\n"
+    "- exclude: QUALQUER palavra bloqueada derruba o post. Em posts com vários produtos, só o "
+    "bloco do produto do alerta é avaliado.\n"
+    "- min_price e teto comparam o menor preço do post (frete incluído no teto).\n"
+)
 
-
-def suggest_filters(product: str, ceiling_cents: int) -> FilterSuggestion | None:
-    """Ask the AI command for aliases, exclude terms, and a minimum plausible price."""
-    data = _run_ai(_build_prompt(product, ceiling_cents), timeout=SUGGEST_TIMEOUT)
-    if not data:
-        return None
-
-    product_tokens = set(normalize(product).split())
-    exclude = _clean_terms(data.get("exclude"), forbidden=product_tokens, limit=12)
-    aliases = _clean_terms(data.get("aliases"), limit=5)
-
-    min_price_cents = 0
-    raw_min = data.get("min_price")
-    if isinstance(raw_min, (int, float)) and raw_min > 0:
-        candidate = int(round(raw_min)) * 100
-        if 0 < candidate <= int(ceiling_cents * 0.75):
-            min_price_cents = candidate
-
-    raw_tip = data.get("tip")
-    tip = raw_tip.strip()[:160] if isinstance(raw_tip, str) else ""
-
-    if not exclude and not min_price_cents and not aliases:
-        return None
-    return FilterSuggestion(exclude=exclude, min_price=min_price_cents, tip=tip, aliases=aliases)
-
-
-def _build_review_prompt(
-    label: str,
-    product_key: str,
-    ceiling_cents: int,
-    cfg: dict,
-    audit_data: dict,
-) -> str:
-    ceiling_str = brl(Decimal(ceiling_cents) / 100)
-    min_p = int(cfg.get("min_price") or 0)
-    matched_samples: Sequence[str] = audit_data.get("matched_samples") or ()
-    missed_samples: Sequence[str] = audit_data.get("missed_samples") or ()
-    stats = audit_data.get("stats") or {}
-
-    matched_block = "\n".join(f"  - {s}" for s in matched_samples[:8]) or "  (nenhum)"
-    missed_block = "\n".join(f"  - {s}" for s in missed_samples[:8]) or "  (nenhum)"
-    stats_line = (
-        f"total_analisados={stats.get('total', 0)}, casaram={stats.get('matched', 0)}, "
-        f"filtrados={stats.get('missed', 0)}, "
-        f"menor={stats.get('min_brl', 'N/A')}, mediana={stats.get('median_brl', 'N/A')}, "
-        f"maior={stats.get('max_brl', 'N/A')}"
-    )
-
-    return (
-        "Você é um auditor especialista de um monitor brasileiro de ofertas no Telegram.\n"
-        "Revise o alerta abaixo com base nos posts REAIS dos canais do usuário e no mercado BR:\n\n"
-        f'Nome do alerta: "{label}" (tipo interno: {product_key})\n'
-        f"Teto atual: {ceiling_str}\n"
-        f"Modo: {cfg.get('mode', 'smart')} | block_used: {cfg.get('block_used', True)} | "
-        f"require_url: {cfg.get('require_url', False)}\n"
-        f"Preço mínimo atual: {brl(Decimal(min_p) / 100) if min_p else 'desativado'}\n"
-        f"Aliases atuais: {cfg.get('aliases') or []}\n"
-        f"Palavras obrigatórias atuais: {cfg.get('include') or []}\n"
-        f"Palavras bloqueadas atuais: {cfg.get('exclude') or []}\n\n"
-        f"Estatísticas reais nos canais (últimos 6 meses): {stats_line}\n"
-        f"Exemplos que CASARAM com o alerta atual:\n{matched_block}\n"
-        f"Exemplos relacionados que NÃO casaram (filtrados/rejeitados):\n{missed_block}\n\n"
-        "Responda APENAS com um objeto JSON válido (sem markdown) no formato:\n"
-        "{\n"
-        '  "status": "otimo|pode_melhorar|atencao",\n'
-        '  "summary": "2 a 3 frases curtas e diretas em português avaliando nome, filtros e '
-        'risco de perder ofertas reais ou receber lixo.",\n'
-        '  "market_note": "1 frase curta avaliando se o teto atual faz sentido frente ao mercado '
-        'e aos preços vistos nos canais.",\n'
-        '  "aliases": ["variacao1", "variacao2"],\n'
-        '  "exclude": ["bloqueio1", "bloqueio2"],\n'
-        '  "include": [],\n'
-        '  "min_price": 0,\n'
-        '  "suggested_ceiling": 0\n'
-        "}\n\n"
-        "Regras importantes:\n"
-        "- Se o produto já tiver perfil dedicado (rx7600, rx7600xt, 17, 17e, ddr5_16gb), "
-        "mantenha aliases=[] a menos que realmente falte algo.\n"
-        "- Para produtos custom (fones, parafusadeiras, CPUs, eletrônicos, eletrodomésticos), "
-        "sugira aliases curtos e específicos (ex: código do modelo com/sem hífen/espaço) para "
-        "evitar perder anúncios que omitem a marca ou mudam a grafia.\n"
-        "- NUNCA coloque em exclude palavras que aparecem em anúncios legítimos do próprio "
-        "produto (ex: 'cooler' para CPU, 'bateria' para parafusadeira com bateria, 'cabo' para "
-        "fone com fio, 'kit' para 'kit de memória 1x16GB'). Use expressões compostas seguras "
-        "('bateria avulsa', 'capa para', 'earpad', 'maleta vazia') e confie no min_price.\n"
-        "- min_price: inteiro em reais (sem centavos), 0 se teto < R$ 120.\n"
-        "- suggested_ceiling: inteiro em reais SOMENTE se o teto atual estiver claramente fora da "
-        "realidade de mercado (muito baixo ou muito alto); caso o teto atual já seja bom, use 0."
-    )
+ANSWER_FORMAT = (
+    "Responda APENAS com um objeto JSON válido (sem markdown, sem texto extra):\n"
+    "{\n"
+    '  "status": "otimo|pode_melhorar|atencao",\n'
+    '  "summary": "2 a 3 frases curtas em português: o que a regra pega, o que você mudou e '
+    'por quê, citando números dos posts",\n'
+    '  "market_note": "1 frase sobre o teto frente aos preços vistos",\n'
+    '  "aliases": ["listas COMPLETAS como devem ficar, não só o que mudar"],\n'
+    '  "exclude": [],\n'
+    '  "include": [],\n'
+    '  "min_price": 0,\n'
+    '  "suggested_ceiling": 0\n'
+    "}\n"
+    "min_price e suggested_ceiling em reais inteiros; suggested_ceiling = 0 mantém o teto. "
+    "Só sugira outro teto se o atual estiver claramente fora dos preços vistos.\n"
+)
 
 
 def _clip_text(text: str, limit: int) -> str:
@@ -360,53 +288,248 @@ def _clip_text(text: str, limit: int) -> str:
     return f"{cut}…"
 
 
-def review_alert(
-    label: str,
-    product_key: str,
-    ceiling_cents: int,
-    cfg: dict,
-    audit_data: dict,
-) -> AlertReview | None:
-    """Run an AI audit of an existing alert using real channel posts as evidence."""
-    prompt = _build_review_prompt(label, product_key, ceiling_cents, cfg, audit_data)
-    data = _run_ai(prompt, timeout=REVIEW_TIMEOUT)
-    if not data:
-        return None
+def _money(cents: int) -> str:
+    return brl(Decimal(cents) / 100)
 
+
+def _rule_block(label: str, ceiling: int, cfg: dict) -> str:
+    min_p = int(cfg.get("min_price") or 0)
+    return (
+        f'Nome do alerta: "{label}"\n'
+        f"Teto: {_money(ceiling)}\n"
+        f"Variações (aliases): {cfg.get('aliases') or []}\n"
+        f"Obrigatórias (include): {cfg.get('include') or []}\n"
+        f"Bloqueadas (exclude): {cfg.get('exclude') or []}\n"
+        f"Preço mínimo: {_money(min_p) if min_p else 'desativado'}\n"
+        f"Bloquear usados: {cfg.get('block_used', True)}\n"
+    )
+
+
+def _distinct(indexes: Sequence[int], corpus: Sequence[promo_tuning.CorpusPost], limit: int):
+    seen: set[str] = set()
+    for index in indexes:
+        key = normalize(corpus[index].text)[:70]
+        if key in seen:
+            continue
+        seen.add(key)
+        yield index
+        if len(seen) >= limit:
+            return
+
+
+def _stats_block(ev: promo_tuning.Evaluation, ceiling: int) -> str:
+    if not ev.catches:
+        return "A regra não pegou nenhuma oferta nos posts.\n"
+    return (
+        f"Ofertas pegas: {len(ev.catches)} ({len(ev.under_ceiling)} abaixo do teto de "
+        f"{_money(ceiling)}). Preços: menor {_money(ev.prices()[0])}, 25% até "
+        f"{_money(ev.quartile())}, mediana {_money(ev.median())}, "
+        f"maior {_money(ev.prices()[-1])}.\n"
+    )
+
+
+def _evidence(
+    ev: promo_tuning.Evaluation, corpus: Sequence[promo_tuning.CorpusPost], ceiling: int
+) -> str:
+    by_price = sorted(ev.catches, key=lambda c: c.price)
+    caught_idx = [c.post for c in by_price[:8]] + [c.post for c in by_price[-3:]]
+    price_of = {c.post: c.price for c in ev.catches}
+    caught = "\n".join(
+        f"  - [{_money(price_of[i])}] {promo_tuning.snippet(corpus[i])}"
+        for i in _distinct(caught_idx, corpus, 10)
+    )
+    filtered = {m.post: m for m in ev.filtered}
+    removed = "\n".join(
+        f"  - [{promo_tuning.describe_miss(filtered[i])}] {promo_tuning.snippet(corpus[i])}"
+        for i in _distinct(list(filtered), corpus, 8)
+    )
+    unmatched = "\n".join(
+        f"  - {promo_tuning.snippet(corpus[i])}"
+        for i in _distinct([m.post for m in ev.unmatched], corpus, 10)
+    )
+    return (
+        _stats_block(ev, ceiling)
+        + "Ofertas que a regra PEGA (as mais baratas e as mais caras):\n"
+        + f"{caught or '  (nenhuma)'}\n"
+        + "Ofertas que o nome pegaria mas os FILTROS tiram (motivo entre colchetes):\n"
+        + f"{removed or '  (nenhuma)'}\n"
+        + "Posts parecidos que o nome/variações NÃO pegam (outro modelo? outra grafia?):\n"
+        + f"{unmatched or '  (nenhum)'}\n"
+    )
+
+
+def build_tune_prompt(
+    label: str,
+    ceiling: int,
+    cfg: dict,
+    corpus: Sequence[promo_tuning.CorpusPost],
+    ev: promo_tuning.Evaluation,
+) -> str:
+    intro = (
+        "Você ajusta a regra de um alerta de ofertas para canais brasileiros do Telegram. "
+        "O objetivo: avisar de TODAS as ofertas do produto que o usuário quer e de nada mais "
+        "(acessórios, peças, outros modelos ou tamanhos, usados).\n\n"
+    )
+    if corpus:
+        data = (
+            f"Testei a regra atual em {len(corpus)} posts REAIS dos canais do usuário "
+            f"({promo_tuning.period_text(corpus)}), com o mesmo código do monitor:\n"
+            + _evidence(ev, corpus, ceiling)
+        )
+    else:
+        data = (
+            "Não há posts dos canais do usuário sobre esse produto para testar; use seu "
+            "conhecimento de como canais brasileiros anunciam esse produto.\n"
+        )
+    return (
+        intro
+        + "Regra atual:\n"
+        + _rule_block(label, ceiling, cfg)
+        + "\n"
+        + MATCHING_RULES
+        + "\n"
+        + data
+        + "\nO que fazer:\n"
+        "- Variações: inclua grafias reais vistas nos posts que o nome não pega, se forem o "
+        "mesmo produto. Nunca uma variação que pegue outro modelo.\n"
+        "- Bloqueios: cubra os outros modelos/tamanhos e acessórios vistos; nunca bloqueie "
+        "palavra que aparece nas ofertas certas.\n"
+        "- Preço mínimo: abaixo dele é acessório ou erro; use os preços vistos.\n"
+        "- Não mude o nome do alerta.\n"
+        "- Se a regra atual já pega as ofertas certas e nada de lixo, devolva-a EXATAMENTE "
+        "igual, com status 'otimo'. Não faça mudanças só de estilo (trocar sinônimos, "
+        "reordenar, tirar duplicatas): elas não mudam nenhum aviso.\n\n" + ANSWER_FORMAT
+    )
+
+
+def build_check_prompt(
+    label: str,
+    ceiling: int,
+    first: Proposal,
+    corpus: Sequence[promo_tuning.CorpusPost],
+    before: promo_tuning.Evaluation,
+    after: promo_tuning.Evaluation,
+) -> str:
+    gained, lost = promo_tuning.compare(before, after)
+    price_before = {c.post: c.price for c in before.catches}
+    floor = before.median() * promo_tuning.SUSPICIOUS_RATIO
+    lost = [i for i in lost if price_before.get(i, 0) >= floor]
+    lost_lines = "\n".join(
+        f"  - [{_money(price_before[i])}] {promo_tuning.snippet(corpus[i])}"
+        for i in _distinct(lost, corpus, 10)
+    )
+    odd_lines = "\n".join(
+        f"  - [{_money(c.price)}] {promo_tuning.snippet(corpus[c.post])}"
+        for c in after.suspicious()[:6]
+    )
+    cfg = first.filters({})
+    return (
+        "Você propôs uma regra para um alerta de ofertas. Eu a testei nos posts reais com o "
+        "código do monitor. Confira o resultado e devolva a regra FINAL.\n\n"
+        + "Sua regra:\n"
+        + _rule_block(label, ceiling, cfg)
+        + "\n"
+        + MATCHING_RULES
+        + "\nResultado: antes pegava "
+        + f"{len(before.catches)} ofertas, agora pega {len(after.catches)} "
+        + f"({len(gained)} novas, {len(lost)} deixaram de ser pegas).\n"
+        + _stats_block(after, ceiling)
+        + "Ofertas que sua regra DEIXOU DE PEGAR (se forem o produto certo, corrija):\n"
+        + f"{lost_lines or '  (nenhuma)'}\n"
+        + "Ofertas que ainda passam com preço muito abaixo da mediana (acessório? outro "
+        + "modelo? erro de preço real?):\n"
+        + f"{odd_lines or '  (nenhuma)'}\n\n"
+        + "Se tudo que deixou de pegar é de fato outro produto e nada suspeito é lixo, repita "
+        + "a mesma regra com status 'otimo'.\n\n"
+        + ANSWER_FORMAT
+    )
+
+
+def _parse_proposal(data: dict, label: str, ceiling: int) -> Proposal | None:
     status = str(data.get("status") or "pode_melhorar").strip().casefold()
     if status not in {"otimo", "pode_melhorar", "atencao"}:
         status = "pode_melhorar"
-    summary = _clip_text(str(data.get("summary") or ""), 900)
-    market_note = _clip_text(str(data.get("market_note") or ""), 450)
-    if not summary:
-        return None
+    label_words = set(normalize(label).split())
+    aliases = promo_tuning.expand_terms(_clean_terms(data.get("aliases"), limit=8))
+    exclude = promo_tuning.expand_terms(
+        _clean_terms(data.get("exclude"), forbidden=label_words, limit=20)
+    )
+    include = _clean_terms(data.get("include"), limit=4)
 
-    product_tokens = set(normalize(label).split())
-    aliases = _clean_terms(data.get("aliases"), limit=6)
-    exclude = _clean_terms(data.get("exclude"), forbidden=product_tokens, limit=15)
-    include = _clean_terms(data.get("include"), limit=6)
-
-    min_price_cents = 0
+    min_price = 0
     raw_min = data.get("min_price")
     if isinstance(raw_min, (int, float)) and raw_min > 0:
-        cand = int(round(raw_min)) * 100
-        if 0 < cand <= int(ceiling_cents * 0.75):
-            min_price_cents = cand
+        candidate = int(round(raw_min)) * 100
+        if candidate <= int(ceiling * 0.85):
+            min_price = candidate
 
-    suggested_ceiling = 0
+    suggested = 0
     raw_ceil = data.get("suggested_ceiling")
     if isinstance(raw_ceil, (int, float)) and raw_ceil > 0:
-        cand_c = int(round(raw_ceil)) * 100
-        if cand_c != ceiling_cents and 1000 <= cand_c <= 100000000:
-            suggested_ceiling = cand_c
+        candidate = int(round(raw_ceil)) * 100
+        if candidate != ceiling and 1000 <= candidate <= 100_000_000:
+            suggested = candidate
 
-    return AlertReview(
-        status=status,
-        summary=summary,
-        market_note=market_note,
+    summary = _clip_text(str(data.get("summary") or data.get("tip") or ""), 700)
+    if not summary and not (aliases or exclude or include or min_price):
+        return None
+    return Proposal(
         aliases=aliases,
         exclude=exclude,
         include=include,
-        min_price=min_price_cents,
-        suggested_ceiling=suggested_ceiling,
+        min_price=min_price,
+        suggested_ceiling=suggested,
+        status=status,
+        summary=summary,
+        market_note=_clip_text(str(data.get("market_note") or ""), 350),
+    )
+
+
+def tune_alert(
+    label: str,
+    ceiling: int,
+    cfg: dict,
+    corpus: Sequence[promo_tuning.CorpusPost],
+) -> TuneResult | None:
+    """Ask the AI for a rule, test it on the real posts, and let it fix what the test shows.
+
+    Round 1 sends real posts and what the current rule does with them. The proposal is
+    replayed with the monitor's own matcher; when it stops catching offers the current
+    rule caught, or still lets very cheap outliers through, round 2 shows the AI exactly
+    those posts and takes its final answer. The user then sees the measured numbers.
+    """
+    corpus = list(corpus)
+    before = promo_tuning.evaluate(label, ceiling, cfg, corpus)
+    data = _run_ai(build_tune_prompt(label, ceiling, cfg, corpus, before), timeout=TUNE_TIMEOUT)
+    first = _parse_proposal(data, label, ceiling) if data else None
+    if first is None:
+        return None
+    filters = first.filters(cfg)
+    after = promo_tuning.evaluate(label, ceiling, filters, corpus)
+    period = promo_tuning.period_text(corpus)
+    result = TuneResult(first, filters, before, after, 1, len(corpus), period)
+
+    _gained, lost = promo_tuning.compare(before, after)
+    # Dropping a far-too-cheap catch is the point of a filter; dropping one priced like the
+    # product is what needs a second look.
+    floor = before.median() * promo_tuning.SUSPICIOUS_RATIO
+    price_before = {c.post: c.price for c in before.catches}
+    lost_real = [i for i in lost if price_before.get(i, 0) >= floor]
+    if not corpus or not (lost_real or after.suspicious()):
+        return result
+    data = _run_ai(
+        build_check_prompt(label, ceiling, first, corpus, before, after), timeout=TUNE_TIMEOUT
+    )
+    final = _parse_proposal(data, label, ceiling) if data else None
+    if final is None:
+        return result
+    final_filters = final.filters(cfg)
+    return TuneResult(
+        final,
+        final_filters,
+        before,
+        promo_tuning.evaluate(label, ceiling, final_filters, corpus),
+        2,
+        len(corpus),
+        period,
     )

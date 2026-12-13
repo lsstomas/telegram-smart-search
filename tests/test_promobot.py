@@ -7,8 +7,32 @@ from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
+import pytest
+
 from tgsearch import promo_delivery, promo_history, promo_menu, watch
 from tgsearch.models import Message
+from tgsearch.textutil import normalize
+
+# Alerts a user would create in the bot menu: no product rule comes from code.
+USER_ALERTS = (
+    ("RX 7600", 170000),
+    ("RX 7600 XT", 170000),
+    ("iPhone 17e 256", 370000),
+    ("iPhone 17 256", 480000),
+)
+
+
+def add_user_alerts(db):
+    with db:
+        for label, ceiling in USER_ALERTS:
+            db.execute(
+                "INSERT INTO promo_alerts (product, label, ceiling) VALUES (?, ?, ?)",
+                ("custom:" + normalize(label), label, ceiling),
+            )
+
+
+def by_label(db, label):
+    return next(a for a in promo_menu.alerts(db) if a.label == label)
 
 
 class FakeBot:
@@ -37,7 +61,8 @@ class PromoBotTests(unittest.TestCase):
         self.db = sqlite3.connect(":memory:")
         self.addCleanup(self.db.close)
         self.db.executescript(promo_delivery.SCHEMA)
-        promo_menu.init(self.db, seed_defaults=True)
+        promo_menu.init(self.db)
+        add_user_alerts(self.db)
         self.bot = FakeBot()
         self.offer = promo_delivery.Offer(
             "rx7600:store:GPU100",
@@ -114,7 +139,7 @@ class PromoBotTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             db_path = Path(tmp) / "state.sqlite3"
             with sqlite3.connect(db_path) as db1:
-                promo_menu.init(db1, seed_defaults=True)
+                promo_menu.init(db1)
 
                 def message(text):
                     promo_menu.handle(
@@ -135,19 +160,15 @@ class PromoBotTests(unittest.TestCase):
                 message("399,90")
                 promo_menu.handle_action(db1, self.bot, f"toggle:{alert.id}:1", 4)
                 db1.commit()
-                self.assertEqual(len(promo_menu.alerts(db1, active_only=True)), 4)
+                self.assertEqual(len(promo_menu.alerts(db1, active_only=True)), 0)
                 promo_menu.handle_action(db1, self.bot, f"toggle:{alert.id}:0", 5)
                 db1.commit()
 
             # Reopen SQLite as if service restarted
             with sqlite3.connect(db_path) as db2:
-                promo_menu.init(db2, seed_defaults=True)
+                promo_menu.init(db2)
                 all_alerts = promo_menu.alerts(db2)
-                self.assertEqual(len(all_alerts), 5)
-                self.assertEqual(
-                    [(a.product, a.ceiling) for a in all_alerts[:4]],
-                    [("rx7600", 170000), ("rx7600xt", 170000), ("17e", 370000), ("17", 480000)],
-                )
+                self.assertEqual(len(all_alerts), 1)
                 saved = all_alerts[-1]
                 self.assertEqual(
                     (saved.label, saved.ceiling, saved.paused), ("Air fryer", 39990, 0)
@@ -164,7 +185,7 @@ class PromoBotTests(unittest.TestCase):
             link="https://t.me/loja/1",
         )
         alert = promo_menu.alerts(self.db)[0]
-        (offer,) = watch.promo_matches(post, "channel", [(alert, watch.PROFILE)])
+        (offer,) = watch.promo_matches(post, "channel", [(alert, watch.profile_for_alert(alert))])
         self.assertEqual((offer.price, offer.shipping), (139900, 3000))
         self.assertEqual(offer.payment_method, "Pix")
         self.assertIn("10× de R$ 149,90 sem juros", offer.installments)
@@ -197,9 +218,9 @@ class PromoBotTests(unittest.TestCase):
             "Placa de vídeo RX 7600\nR$ 1.399,00 no Pix\nCupom AAAA\nhttps://www.pichau.com.br/p/1",
             link="https://t.me/c/3",
         )
-        (o1,) = watch.promo_matches(p1, "channel", [(alert, watch.PROFILE)])
-        (o2,) = watch.promo_matches(p2, "channel", [(alert, watch.PROFILE)])
-        (o3,) = watch.promo_matches(p3, "channel", [(alert, watch.PROFILE)])
+        (o1,) = watch.promo_matches(p1, "channel", [(alert, watch.profile_for_alert(alert))])
+        (o2,) = watch.promo_matches(p2, "channel", [(alert, watch.profile_for_alert(alert))])
+        (o3,) = watch.promo_matches(p3, "channel", [(alert, watch.profile_for_alert(alert))])
         self.assertEqual(len({o1.key, o2.key, o3.key}), 3)
 
     def test_fresh_install_starts_without_personal_defaults(self):
@@ -210,7 +231,7 @@ class PromoBotTests(unittest.TestCase):
             self.assertIn("ainda não tem alertas", self.bot.messages[-1][0])
 
     def test_real_iphone_17_without_lacrado_matches_and_dedupes(self):
-        alert = next(a for a in promo_menu.alerts(self.db) if a.product == "17")
+        alert = by_label(self.db, "iPhone 17 256")
         post = Message(
             "Show de Ofertas 2.0",
             196564,
@@ -222,15 +243,15 @@ class PromoBotTests(unittest.TestCase):
             "Link: https://meli.la/1rjr5ei",
             link="https://t.me/showofertas2/196564",
         )
-        (offer,) = watch.promo_matches(post, "channel", [(alert, watch.PROMO_PHONE_PROFILE)])
-        self.assertEqual(offer.title, "iPhone 17 256 GB")
+        (offer,) = watch.promo_matches(post, "channel", [(alert, watch.profile_for_alert(alert))])
+        self.assertEqual(offer.title, "iPhone 17 256")
         self.assertEqual(offer.store, "mercadolivre")
         self.assertEqual(offer.price, 439900)
         self.assertEqual(offer.coupons, ["MADRUXPTMANA"])
         self.assertEqual(offer.buy_url, "https://meli.la/1rjr5ei")
 
     def test_zero_width_brand_bare_por_price_and_link_amazon(self):
-        alert = next(a for a in promo_menu.alerts(self.db) if a.product == "17e")
+        alert = by_label(self.db, "iPhone 17e 256")
         p1 = Message(
             "Crowman",
             1,
@@ -241,7 +262,7 @@ class PromoBotTests(unittest.TestCase):
             "https://link.amazon/B00001",
             link="https://t.me/crowman/1",
         )
-        (o1,) = watch.promo_matches(p1, "channel", [(alert, watch.PROMO_PHONE_PROFILE)])
+        (o1,) = watch.promo_matches(p1, "channel", [(alert, watch.profile_for_alert(alert))])
         self.assertEqual(o1.store, "amazon")
         self.assertEqual(o1.price, 365000)
         self.assertEqual(o1.coupons, ["7CJMELI", "ELETRO300"])
@@ -256,7 +277,7 @@ class PromoBotTests(unittest.TestCase):
             "https://meli.la/abc123",
             link="https://t.me/promos/2",
         )
-        (o2,) = watch.promo_matches(p2, "channel", [(alert, watch.PROMO_PHONE_PROFILE)])
+        (o2,) = watch.promo_matches(p2, "channel", [(alert, watch.profile_for_alert(alert))])
         self.assertEqual(o2.store, "mercadolivre")
         self.assertEqual(o2.price, 365000)
 
@@ -268,12 +289,13 @@ class PromoBotTests(unittest.TestCase):
             link="https://t.me/promos/3",
         )
         self.assertEqual(
-            list(watch.promo_matches(used, "channel", [(alert, watch.PROMO_PHONE_PROFILE)])), []
+            list(watch.promo_matches(used, "channel", [(alert, watch.profile_for_alert(alert))])),
+            [],
         )
 
     def test_30d_edge_cases_and_configurable_filters(self):
         # 1. Line 1 regular price + Line 2 deal price (conflicting_amounts recovery)
-        rx = next(a for a in promo_menu.alerts(self.db) if a.product == "rx7600")
+        rx = by_label(self.db, "RX 7600")
         p_dual = Message(
             "Crowman",
             10,
@@ -301,7 +323,7 @@ class PromoBotTests(unittest.TestCase):
         self.assertEqual(o_fin.price, 164700)
 
         # 3. Joke headline mentioning old iPhone 6 + real iPhone 17e 256 GB deal
-        p17e = next(a for a in promo_menu.alerts(self.db) if a.product == "17e")
+        p17e = by_label(self.db, "iPhone 17e 256")
         p_joke = Message(
             "Caça ofertas",
             12,
@@ -324,25 +346,16 @@ class PromoBotTests(unittest.TestCase):
             "iPhone 17e 256 GB Rosa com cashback\nR$ 3.600,00 no Pix\nhttps://meli.la/c1",
             link="https://t.me/canal/13",
         )
-        # Blocked by default (block_restrictions=True)
-        self.assertEqual(
-            list(watch.promo_matches(p_cash, "channel", [(p17e, watch.profile_for_alert(p17e))])),
-            [],
-        )
-        # Disable block_restrictions via menu callback
-        promo_menu.handle_action(self.db, self.bot, f"flt:{p17e.id}:block_restrictions:0", 10)
-        p17e_upd = next(a for a in promo_menu.alerts(self.db) if a.id == p17e.id)
-        (o_cash,) = watch.promo_matches(
-            p_cash, "channel", [(p17e_upd, watch.profile_for_alert(p17e_upd))]
-        )
+        # No built-in restriction: the post matches until the user blocks a word
+        (o_cash,) = watch.promo_matches(p_cash, "channel", [(p17e, watch.profile_for_alert(p17e))])
         self.assertEqual(o_cash.price, 360000)
 
-        # Add "rosa" to excluded words via menu
+        # Add "cashback" to excluded words via menu
         promo_menu.handle_action(self.db, self.bot, f"flt_words:{p17e.id}:exclude", 11)
         promo_menu.handle(
             self.db,
             self.bot,
-            {"message": {"chat": {"type": "private", "id": 123}, "text": "rosa, usado"}},
+            {"message": {"chat": {"type": "private", "id": 123}, "text": "cashback, usado"}},
         )
         p17e_exc = next(a for a in promo_menu.alerts(self.db) if a.id == p17e.id)
         self.assertEqual(
@@ -358,7 +371,29 @@ class PromoBotTests(unittest.TestCase):
         promo_menu.handle_action(self.db, self.bot, f"flt_reset:{p17e.id}", 12)
         p17e_rst = next(a for a in promo_menu.alerts(self.db) if a.id == p17e.id)
         self.assertEqual(p17e_rst.filter_config()["exclude"], [])
-        self.assertTrue(p17e_rst.filter_config()["block_restrictions"])
+        self.assertTrue(p17e_rst.filter_config()["block_used"])
+
+        # 5. Search variations typed by the user (no AI needed)
+        promo_menu.handle_action(self.db, self.bot, f"flt_words:{p17e.id}:aliases", 13)
+        promo_menu.handle(
+            self.db,
+            self.bot,
+            {"message": {"chat": {"type": "private", "id": 123}, "text": "ip17e, iph 17e"}},
+        )
+        p17e_als = next(a for a in promo_menu.alerts(self.db) if a.id == p17e.id)
+        self.assertEqual(p17e_als.filter_config()["aliases"], ["ip17e", "iph 17e"])
+        self.assertIn("Variações de busca atualizadas", self.bot.messages[-1][0])
+        p_alias = Message(
+            "Canal",
+            14,
+            None,
+            "IP17E 256GB preto\nR$ 3.500,00 no Pix\nhttps://meli.la/a1",
+            link="https://t.me/canal/14",
+        )
+        (o_alias,) = watch.promo_matches(
+            p_alias, "channel", [(p17e_als, watch.profile_for_alert(p17e_als))]
+        )
+        self.assertEqual(o_alias.price, 350000)
 
     def test_history_digest_groups_reposts_and_separates_ceiling(self):
         t1 = datetime(2026, 11, 27, 10, 26, tzinfo=timezone.utc)
@@ -446,7 +481,7 @@ class PromoBotTests(unittest.TestCase):
         from tgsearch import promo_ai
 
         # 1. "BLACK150 ou resgate no anúncio" must NOT extract RESGATE or APPLE as coupons
-        p17e = next(a for a in promo_menu.alerts(self.db) if a.product == "17e")
+        p17e = by_label(self.db, "iPhone 17e 256")
         p_res = Message(
             "Canal",
             50,
@@ -471,14 +506,28 @@ class PromoBotTests(unittest.TestCase):
         self.assertEqual(o_ml.store, "mercadolivre")
 
         # 3. AI-suggested alert creation: choice between AI filters and pure text
-        fake_sugg = promo_ai.FilterSuggestion(
-            exclude=["cooler", "kit upgrade", "pc gamer"],
-            min_price=60000,
-            tip="Evita coolers baratos e PCs montados.",
+        from tgsearch import promo_tuning
+
+        fake_sugg = promo_ai.TuneResult(
+            promo_ai.Proposal(
+                aliases=[],
+                exclude=["water cooler", "kit upgrade", "pc gamer"],
+                include=[],
+                min_price=60000,
+                suggested_ceiling=0,
+                status="pode_melhorar",
+                summary="Evita coolers baratos e PCs montados.",
+                market_note="",
+            ),
+            {},
+            promo_tuning.Evaluation(),
+            promo_tuning.Evaluation(),
+            1,
+            0,
         )
         with (
             mock.patch.object(promo_ai, "enabled", return_value=True),
-            mock.patch.object(promo_ai, "suggest_filters", return_value=fake_sugg),
+            mock.patch.object(promo_ai, "tune_alert", return_value=fake_sugg),
         ):
             promo_menu.handle_action(self.db, self.bot, "new", 60)
             promo_menu.handle(
@@ -491,11 +540,11 @@ class PromoBotTests(unittest.TestCase):
                 self.bot,
                 {"message": {"chat": {"type": "private", "id": 123}, "text": "1800"}},
             )
-            self.assertIn("Filtros sugeridos pela IA", self.bot.messages[-1][0])
+            self.assertIn("Regra sugerida", self.bot.messages[-1][0])
             promo_menu.handle_action(self.db, self.bot, "confirm_ai", 61)
             created = next(a for a in promo_menu.alerts(self.db) if a.label == "Ryzen 7 5800X3D")
             cfg = created.filter_config()
-            self.assertEqual(cfg["exclude"], ["cooler", "kit upgrade", "pc gamer"])
+            self.assertEqual(cfg["exclude"], ["water cooler", "kit upgrade", "pc gamer"])
             self.assertEqual(cfg["min_price"], 60000)
 
         # min_price blocks R$ 150 cooler even without matching an exclude word
@@ -526,7 +575,8 @@ class PromoBotTests(unittest.TestCase):
                 db.executescript(watch.SCHEMA)
                 db.executescript(promo_delivery.SCHEMA)
                 promo_jobs.init(db)
-                promo_menu.init(db, seed_defaults=True)
+                promo_menu.init(db)
+                add_user_alerts(db)
 
                 # Simulate incoming real-time message in a monitored channel
                 entity = SimpleNamespace(
@@ -571,43 +621,9 @@ class PromoBotTests(unittest.TestCase):
                 promo_jobs.clear_heartbeat(db)
                 self.assertFalse(promo_jobs.is_live_watcher_active(db))
 
-    def test_ram_ddr5_16gb_single_stick_desktop_profile(self):
-        ram_alert = promo_menu.Alert(
-            99, "ddr5_16gb", "Memória RAM 16GB DDR5 (1x16GB)", 200000, 0, '{"min_price": 40000}'
-        )
-        target = [(ram_alert, watch.profile_for_alert(ram_alert))]
-
-        # Should MATCH: without "RAM" word, with "Kit de Memória (1x16GB)", with "16 GB" spaced
-        valid_posts = [
-            "🔥 Corsair Vengeance 16GB (1x16GB) DDR5 5200MHz Kit de Memória Preto\n"
-            "💰 R$ 1707\nhttps://link.amazon/B0fIyLoGq",
-            "💎 Memória XPG Lancer Blade 16GB 6000MHz DDR5 RGB White\n"
-            "💰 R$ 1.989,90\nhttps://aoferta.net/001TkWzj-Terabyte",
-            "Memória Ram Adata Lancer Blade Ddr5, 6000 Mhz, 16 Gb Branca\n"
-            "💵 R$ 1789\n🎟 Cupom: OFERTAPRATECH\nhttps://meli.la/2uw9AAe",
-        ]
-        for idx, text in enumerate(valid_posts, start=1):
-            msg = Message("Canal", idx, None, text, link=f"https://t.me/c/{idx}")
-            offers = list(watch.promo_matches(msg, "channel", target))
-            self.assertEqual(len(offers), 1, f"Expected match for post {idx}: {text}")
-
-        # Should REJECT: SODIMM, 2x8GB, 2x16GB/32GB, DDR4 ou DDR5, notebook, PC gamer
-        rejected_posts = [
-            "Memoria Ram DDR5 16GB 5600MHz 1RX16 SODIMM\nR$ 1.288\nhttps://s.shopee.com.br/1",
-            "Memória DDR5 16GB (2x8GB) 6000MHz\nR$ 1.499\nhttps://www.kabum.com.br/1",
-            "Memória DDR5 32GB (2x16GB) 6000MHz\nR$ 1.899\nhttps://www.kabum.com.br/2",
-            "RAM cusu para desktop em DDR4 ou DDR5, de 8GB a 16GB\nR$ 500\nhttps://a.ali.com/1",
-            "Notebook Gamer 16GB DDR5 RTX 4050\nR$ 1.999\nhttps://meli.la/nb",
-            "Kit Upgrade Ryzen + Placa Mãe + 16GB DDR5\nR$ 1.999\nhttps://www.terabyteshop.com.br/1",
-        ]
-        for idx, text in enumerate(rejected_posts, start=10):
-            msg = Message("Canal", idx, None, text, link=f"https://t.me/c/{idx}")
-            offers = list(watch.promo_matches(msg, "channel", target))
-            self.assertEqual(offers, [], f"Expected reject for post {idx}: {text}")
-
     def test_extract_item_name_skips_hype_and_shows_in_cards(self):
         ram_alert = promo_menu.Alert(
-            99, "ddr5_16gb", "Memória RAM 16GB DDR5 (1x16GB)", 200000, 0, '{"min_price": 40000}'
+            99, "custom:memoria ddr5 16gb", "Memória DDR5 16GB", 200000, 0, '{"min_price": 40000}'
         )
         msg = Message(
             "Canal",
@@ -704,19 +720,28 @@ class PromoBotTests(unittest.TestCase):
 
         # 3. /revisar + review_run + review_apply updates filters & optional ceiling
         rx = promo_menu.alerts(self.db)[0]
-        fake_rev = promo_ai.AlertReview(
-            status="pode_melhorar",
-            summary="Adicione variações de busca e preço mínimo.",
-            market_note="Teto dentro do mercado.",
-            aliases=["rx7600"],
-            exclude=["notebook", "pc gamer"],
-            include=[],
-            min_price=70000,
-            suggested_ceiling=165000,
+        from tgsearch import promo_tuning
+
+        fake_rev = promo_ai.TuneResult(
+            promo_ai.Proposal(
+                aliases=["rx7600"],
+                exclude=["notebook", "pc gamer"],
+                include=[],
+                min_price=70000,
+                suggested_ceiling=165000,
+                status="pode_melhorar",
+                summary="Adicione variações de busca e preço mínimo.",
+                market_note="Teto dentro do mercado.",
+            ),
+            {},
+            promo_tuning.Evaluation(),
+            promo_tuning.Evaluation(),
+            1,
+            0,
         )
         with (
             mock.patch.object(promo_ai, "enabled", return_value=True),
-            mock.patch.object(promo_ai, "review_alert", return_value=fake_rev),
+            mock.patch.object(promo_ai, "tune_alert", return_value=fake_rev),
         ):
             promo_menu.handle_action(self.db, self.bot, f"review_run:{rx.id}", 90)
             self.assertIn("REVISÃO DO ALERTA (IA)", self.bot.messages[-1][0])
@@ -725,6 +750,62 @@ class PromoBotTests(unittest.TestCase):
         self.assertEqual(upd.ceiling, 165000)
         self.assertEqual(upd.filter_config()["min_price"], 70000)
         self.assertEqual(upd.filter_config()["aliases"], ["rx7600"])
+
+
+class RecordingBot(promo_delivery.Bot):
+    """A real Bot whose HTTP call only records what would be sent."""
+
+    def __init__(self, fail_with=None):
+        super().__init__("1:x", 123)
+        self.sent = []
+        self.fail_with = fail_with
+
+    def call(self, method, **payload):
+        self.sent.append((method, payload))
+        if method == "getUpdates":
+            if len([m for m, _ in self.sent if m == "getUpdates"]) > 2:
+                raise KeyboardInterrupt  # stop the endless loop after two polls
+            return [
+                {
+                    "update_id": 7,
+                    "message": {"chat": {"type": "private", "id": 123}, "text": "/menu"},
+                }
+            ]
+        if method == "sendMessage" and self.fail_with:
+            raise promo_delivery.BotError(self.fail_with)
+        return {"message_id": 1}
+
+
+def test_bot_message_never_sends_null_options():
+    bot = RecordingBot()
+    bot.message("oi", reply_markup=None, parse_mode="HTML")
+    ((method, payload),) = bot.sent
+    assert method == "sendMessage"
+    assert "reply_markup" not in payload  # Telegram: "object expected as reply markup"
+    assert payload["parse_mode"] == "HTML"
+
+
+def test_long_channel_list_is_sent_without_null_markup(tmp_path):
+    sources = tmp_path / "sources"
+    sources.write_text("\n".join(f"@canal_de_ofertas_{i:03d}" for i in range(300)))
+    bot = RecordingBot()
+    with sqlite3.connect(":memory:") as db:
+        db.executescript(promo_delivery.SCHEMA)
+        promo_menu.init(db)
+        promo_menu.handle_action(db, bot, "channels", None, sources_file=sources)
+    messages = [p for m, p in bot.sent if m in ("sendMessage", "editMessageText")]
+    assert len(messages) > 2  # loading message plus a list split in several chunks
+    assert all(p.get("reply_markup", {}) is not None for p in messages)
+    assert "reply_markup" in messages[-1]  # navigation stays on the last chunk
+
+
+def test_permanent_bad_request_is_skipped_not_retried_forever(tmp_path, capsys):
+    bot = RecordingBot(fail_with="Bad Request: object expected as reply markup")
+    with pytest.raises(KeyboardInterrupt):
+        promo_menu.run(tmp_path / "state.sqlite3", bot)
+    offsets = [p["offset"] for m, p in bot.sent if m == "getUpdates"]
+    assert offsets == [0, 8, 8]  # the rejected update is acknowledged once
+    assert "skipped update: Bad Request" in capsys.readouterr().err
 
 
 if __name__ == "__main__":

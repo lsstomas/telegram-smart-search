@@ -1,0 +1,13 @@
+# Optional: one daily overview of the PromoBot (services and post archive) through ntfy.
+# Run by promobot-health-summary.timer; install it with promobot-health.service.
+
+[Unit]
+Description=tgsearch PromoBot daily summary (ntfy)
+Documentation=https://github.com/lsstomas/telegram-smart-search#health-alerts-optional
+
+[Service]
+Type=oneshot
+UMask=0077
+EnvironmentFile=%h/.config/tgsearch-watch/promobot.env
+ExecStart=%h/.local/bin/tgsearch promo-health summary --state %h/.local/share/tgsearch-watch/watch.sqlite3
+NoNewPrivileges=yes

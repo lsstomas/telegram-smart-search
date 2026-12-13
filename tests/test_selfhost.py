@@ -8,13 +8,13 @@ import stat
 import subprocess
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from tgsearch import cli, promo_ai, promo_delivery, promo_history, promo_menu, watch
+from tgsearch import cli, promo_ai, promo_delivery, promo_history, promo_menu, promo_tuning, watch
 from tgsearch.credentials import LiveConfigError
 from tgsearch.sources import live
 
@@ -49,7 +49,7 @@ def _script(path: Path, body: str) -> Path:
 def test_ai_is_off_when_nothing_is_configured_or_installed(ai_env):
     assert promo_ai.resolve_command() is None
     assert promo_ai.enabled() is False
-    assert promo_ai.suggest_filters("Air fryer", 50000) is None
+    assert promo_ai.tune_alert("Air fryer", 50000, {}, []) is None
 
 
 def test_disable_switch_wins_over_an_installed_agy(ai_env, monkeypatch):
@@ -71,11 +71,12 @@ def test_unset_command_keeps_the_legacy_agy_invocation_byte_for_byte(ai_env, mon
         return SimpleNamespace(returncode=0, stdout=json.dumps(REPLY))
 
     monkeypatch.setattr(promo_ai.subprocess, "run", fake_run)
-    suggestion = promo_ai.suggest_filters("Parafusadeira TB-21PX", 12000)
-    assert suggestion is not None and suggestion.min_price == 4000
+    result = promo_ai.tune_alert("Parafusadeira TB-21PX", 12000, {}, [])
+    assert result is not None and result.proposal.min_price == 4000
 
     argv, kwargs = calls[0]
-    prompt = promo_ai._build_prompt("Parafusadeira TB-21PX", 12000)
+    empty = promo_tuning.evaluate("Parafusadeira TB-21PX", 12000, {}, [])
+    prompt = promo_ai.build_tune_prompt("Parafusadeira TB-21PX", 12000, {}, [], empty)
     assert argv == [
         str(agy),
         "--model",
@@ -84,18 +85,16 @@ def test_unset_command_keeps_the_legacy_agy_invocation_byte_for_byte(ai_env, mon
         "medium",
         "--disable-slash-commands",
         "--print-timeout",
-        "35s",
+        "70s",
         f"--print={prompt}",
     ]
     assert kwargs["cwd"] == "/tmp"
     assert kwargs["stdin"] is subprocess.DEVNULL
-    assert kwargs["timeout"] == 40
+    assert kwargs["timeout"] == 75
     assert kwargs["capture_output"] is True and kwargs["text"] is True
     assert "TGSEARCH_PROMOBOT_TOKEN" not in kwargs["env"]
 
-    promo_ai.review_alert("RX 7600", "rx7600", 170000, {}, {})
-    assert calls[1][1]["timeout"] == 55
-    assert "--print-timeout" in calls[1][0] and "50s" in calls[1][0]
+    assert len(calls) == 1  # no real posts to test, so no second round
 
 
 def test_agy_named_in_the_variable_honours_model_effort_and_timeout(ai_env, monkeypatch):
@@ -110,7 +109,7 @@ def test_agy_named_in_the_variable_honours_model_effort_and_timeout(ai_env, monk
         "run",
         lambda argv, **kw: calls.append((argv, kw)) or SimpleNamespace(returncode=1, stdout=""),
     )
-    assert promo_ai.suggest_filters("SSD 1TB", 50000) is None
+    assert promo_ai.tune_alert("SSD 1TB", 50000, {}, []) is None
     argv, kwargs = calls[0]
     assert argv[:5] == [str(ai_env / "agy"), "--model", "gemini-4-hydrogen", "--effort", "low"]
     assert argv[6:8] == ["--print-timeout", "85s"]
@@ -156,7 +155,7 @@ def test_generic_command_gets_the_prompt_on_stdin_in_a_clean_place(ai_env, monke
         "import json, os, sys\n"
         "prompt = sys.stdin.read()\n"
         "json.dump({'args': sys.argv[1:], 'cwd_empty': os.listdir('.') == [],\n"
-        "           'cwd': os.getcwd(), 'prompt_ok': 'Produto alvo' in prompt,\n"
+        "           'cwd': os.getcwd(), 'prompt_ok': 'Regra atual' in prompt,\n"
         "           'token': os.environ.get('TGSEARCH_PROMOBOT_TOKEN'),\n"
         "           'api_hash': os.environ.get('TELEGRAM_API_HASH'),\n"
         "           'model': os.environ.get('TGSEARCH_AI_MODEL')},\n"
@@ -169,14 +168,14 @@ def test_generic_command_gets_the_prompt_on_stdin_in_a_clean_place(ai_env, monke
     monkeypatch.setenv("TGSEARCH_PROMOBOT_TOKEN", "123:secret")
     monkeypatch.setenv("TELEGRAM_API_HASH", "0" * 32)
 
-    suggestion = promo_ai.suggest_filters("Parafusadeira TB-21PX", 12000)
+    result = promo_ai.tune_alert("Parafusadeira TB-21PX", 12000, {}, [])
 
-    assert suggestion == promo_ai.FilterSuggestion(
-        exclude=["bateria avulsa", "capa para"],
-        min_price=4000,
-        tip="Evita acessórios.",
-        aliases=["tb 21px"],
-    )
+    assert result is not None
+    proposal = result.proposal
+    assert proposal.exclude == ["bateria avulsa", "capa para"]
+    assert proposal.min_price == 4000
+    assert proposal.aliases == ["tb 21px"]
+    assert proposal.summary == "Evita acessórios."
     seen = json.loads(report.read_text())
     assert seen["args"] == ["--model", "flash"]
     assert seen["prompt_ok"] and seen["cwd_empty"] and seen["cwd"] != "/tmp"
@@ -193,11 +192,11 @@ def test_legacy_agy_receives_the_prompt_in_print(ai_env, monkeypatch, tmp_path):
         f"json.dump(sys.argv[1:], open({str(report)!r}, 'w'))\n"
         f"print(json.dumps({REPLY!r}))\n",
     )
-    assert promo_ai.suggest_filters("Parafusadeira TB-21PX", 12000) is not None
+    assert promo_ai.tune_alert("Parafusadeira TB-21PX", 12000, {}, []) is not None
     argv = json.loads(report.read_text())
     assert argv[:6] == ["--model", "gemini-4-neon-medium", "--effort", "medium",
                         "--disable-slash-commands", "--print-timeout"]  # fmt: skip
-    assert argv[-1].startswith("--print=") and "Produto alvo" in argv[-1]
+    assert argv[-1].startswith("--print=") and "Regra atual" in argv[-1]
 
 
 def test_failures_are_logged_without_prompt_or_output(ai_env, monkeypatch, capsys):
@@ -206,14 +205,14 @@ def test_failures_are_logged_without_prompt_or_output(ai_env, monkeypatch, capsy
         "import sys\nsys.stdin.read()\nprint('Parafusadeira leaked')\nsys.exit(3)\n",
     )
     monkeypatch.setenv("TGSEARCH_AI_CMD", "fail-ai")
-    assert promo_ai.suggest_filters("Parafusadeira TB-21PX", 12000) is None
+    assert promo_ai.tune_alert("Parafusadeira TB-21PX", 12000, {}, []) is None
     err = capsys.readouterr().err
     assert "promo_ai: fail-ai exited with status 3" in err
     assert "Parafusadeira" not in err
 
     _script(ai_env / "chatty-ai", "import sys\nsys.stdin.read()\nprint('no json here')\n")
     monkeypatch.setenv("TGSEARCH_AI_CMD", "chatty-ai")
-    assert promo_ai.suggest_filters("SSD", 50000) is None
+    assert promo_ai.tune_alert("SSD", 50000, {}, []) is None
     assert "printed no JSON object" in capsys.readouterr().err
 
 
@@ -251,7 +250,7 @@ def test_new_alert_without_ai_goes_straight_to_confirmation(menu_db, monkeypatch
     def boom(*args, **kwargs):
         raise AssertionError("the AI must not be called")
 
-    monkeypatch.setattr(promo_ai, "suggest_filters", boom)
+    monkeypatch.setattr(promo_ai, "tune_alert", boom)
     bot = FakeBot()
     promo_menu.handle_action(menu_db, bot, "new", 1)
     _say(menu_db, bot, "Air fryer")
@@ -267,9 +266,8 @@ def test_ai_buttons_and_review_explain_how_to_turn_ai_on(menu_db, monkeypatch):
     def boom(*args, **kwargs):
         raise AssertionError("no AI and no six-month audit without an AI command")
 
-    monkeypatch.setattr(promo_ai, "suggest_filters", boom)
-    monkeypatch.setattr(promo_ai, "review_alert", boom)
-    monkeypatch.setattr(promo_history, "audit_alert_for_review", boom)
+    monkeypatch.setattr(promo_ai, "tune_alert", boom)
+    monkeypatch.setattr(promo_history, "collect_corpus", boom)
     menu_db.execute(
         "INSERT INTO promo_alerts (product, label, ceiling) VALUES ('custom:ssd', 'SSD', 30000)"
     )
@@ -517,3 +515,63 @@ def test_readme_documents_every_environment_variable():
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     assert names, "no environment variables found"
     assert {name for name in names if f"`{name}`" not in readme} == set()
+
+
+class PagedClient(HistoryClient):
+    """Mimics Telegram's global search: newest first, honouring `limit` like Telethon."""
+
+    def iter_messages(self, entity, search=None, limit=None):
+        async def gen():
+            for n, item in enumerate(self.items):
+                if limit is not None and n >= limit:
+                    return
+                yield item
+
+        return gen()
+
+
+def _dated(mid, chat, text, days_ago):
+    post = _post(mid, chat, text)
+    post.date = datetime.now(timezone.utc) - timedelta(days=days_ago, minutes=mid)
+    return post
+
+
+def test_searches_cover_the_whole_period_asked_not_a_fixed_number_of_posts(tmp_path):
+    sources = tmp_path / "sources"
+    sources.write_text("@watched\n", encoding="utf-8")
+    watched, other = _channel(111, "watched"), _channel(222, "other")
+    text = "Air fryer Mondial 4L\nR$ 299 no Pix\nhttps://loja.example/air"
+    # 900 posts in 6 months (a busy product), half from a chat that is not monitored,
+    # then older posts that must not be read.
+    items = [
+        _dated(i, watched if i % 2 else other, text, days_ago=i * 179 // 900) for i in range(900)
+    ] + [_dated(1000 + i, watched, text, days_ago=200) for i in range(5)]
+    client = PagedClient({"@watched": SimpleNamespace(channel_id=111)}, items)
+    alert = promo_menu.Alert(
+        1, "custom:air fryer", "Air fryer", 50000, 0, json.dumps(promo_menu.PURE_TEXT_FILTERS)
+    )
+
+    entries = asyncio.run(
+        promo_history.fetch_history_with_client(client, [alert], 180 * 24, sources)
+    )
+    corpus = asyncio.run(promo_history.collect_corpus_with_client(client, "Air fryer", [], sources))
+
+    assert len(entries) == 450
+    assert len(corpus) == 450
+    oldest = min(datetime.fromisoformat(p["date"]) for p in corpus)
+    assert datetime.now(timezone.utc) - oldest > timedelta(days=178)
+
+
+def test_the_ai_sample_keeps_the_newest_posts_of_each_search(tmp_path, monkeypatch):
+    sources = tmp_path / "sources"
+    sources.write_text("@watched\n", encoding="utf-8")
+    watched = _channel(111, "watched")
+    text = "Air fryer Mondial 4L\nR$ 299 no Pix\nhttps://loja.example/air"
+    items = [_dated(i, watched, text, days_ago=i // 10) for i in range(300)]
+    client = PagedClient({"@watched": SimpleNamespace(channel_id=111)}, items)
+    monkeypatch.setattr(promo_history, "CORPUS_PER_QUERY", 50)
+
+    corpus = asyncio.run(promo_history.collect_corpus_with_client(client, "Air fryer", [], sources))
+
+    assert len(corpus) == 50
+    assert {p["link"] for p in corpus} == {f"https://t.me/watched/{i}" for i in range(50)}

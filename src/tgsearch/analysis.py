@@ -31,10 +31,9 @@ from urllib.parse import urlsplit
 
 from .dedupe import MIN_TEXT_KEY_LEN, text_key
 from .extract import _offer_url, _title
-from .gpu import Classification, brand_of
 from .models import Message
 from .payment import UPFRONT_METHODS, PricePoint, Terms, parse_terms
-from .profiles import Profile, gpu_profile
+from .profiles import Classification, Profile
 from .textutil import canonical_url, extract_urls, is_telegram_url, normalize
 
 PROBABLE_WINDOW = timedelta(hours=72)
@@ -95,7 +94,6 @@ class Post:
     terms: Terms
     store: str
     url: str
-    brand: str = ""
     status: str = "included"  # included, excluded, duplicate
     reason: str = ""
     duplicate_of: Post | None = None
@@ -125,7 +123,6 @@ def build_post(message: Message, profile: Profile) -> Post:
         terms=parse_terms(message.text),
         store=store_of(urls, message.text),
         url=_offer_url(message) or "",
-        brand=brand_of(message.text) if profile.name == "gpu" else "",
     )
 
 
@@ -257,11 +254,10 @@ class Analysis:
 def analyse(
     messages: Iterable[Message],
     *,
-    profile: Profile | None = None,
+    profile: Profile,
     since: datetime | None = None,
     until: datetime | None = None,
 ) -> Analysis:
-    profile = profile or gpu_profile()
     posts: list[Post] = []
     scanned = 0
     for message in messages:
@@ -717,11 +713,11 @@ class TopOffer:
 
 
 def _listing_day(post: Post) -> tuple:
-    """Same store, card maker and Brazilian day: the same listing, whatever the coupon combo."""
+    """Same store and Brazilian day: the same listing, whatever the coupon combo."""
     from .trends import local_day
 
     title = text_key(_title(post.message.text))[:40]
-    return (post.cls.model, post.store or title, post.brand, local_day(post))
+    return (post.cls.model, post.store or title, local_day(post))
 
 
 def top_offers(
@@ -766,7 +762,6 @@ def offer_json(offer: TopOffer) -> dict:
         "link": msg.link,
         "title": _title(msg.text),
         "store": post.store,
-        "brand": post.brand,
         "price": f"{offer.price.amount:.2f}",
         "method": offer.price.method,
         "coupon_applied": any(p.coupon_applied for p in post.terms.points),

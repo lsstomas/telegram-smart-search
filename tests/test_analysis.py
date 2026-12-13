@@ -8,10 +8,19 @@ from tgsearch.analysis import analyse, describe, method_values, store_of
 from tgsearch.archive import write_archive
 from tgsearch.cli import main
 from tgsearch.models import Message
+from tgsearch.profiles import terms_profile
 
 T0 = datetime(2026, 11, 1, 12, tzinfo=timezone.utc)
 
 CARD = "Placa de Vídeo ASRock Radeon RX 7600 Challenger 8GB"
+
+
+# What a user would type: `tgsearch report rx 7600 -x notebook --min-price 700 --max-price 6000`.
+PROFILE = terms_profile(["rx", "7600"], exclude=["notebook"], plausible=(D("700"), D("6000")))
+
+
+def study(messages, **kwargs):
+    return analyse(messages, profile=PROFILE, **kwargs)
 
 
 def _m(mid, text, *, chat="A", chat_id=1, hours=0, urls=(), fwd=""):
@@ -41,7 +50,7 @@ def test_store_detection():
 def test_mirrored_text_is_merged_but_price_change_is_kept():
     text = f"{CARD}\n💰 R$ 1.799,00\nhttps://kabum.com.br/p/1"
     cheaper = f"{CARD}\n💰 R$ 1.699,00\nhttps://kabum.com.br/p/1"
-    a = analyse(
+    a = study(
         [
             _m(1, text),
             _m(2, text, chat="B", chat_id=2, hours=1),
@@ -60,13 +69,13 @@ def test_different_coupon_or_method_is_not_merged():
     base = f"{CARD}\n💰 R$ 1.799,00 com cupom: SAVE10\nhttps://kabum.com.br/p/1"
     other = f"{CARD}\n💰 R$ 1.799,00 com cupom: OUTRO10\nhttps://kabum.com.br/p/1"
     pix = f"{CARD}\n💰 R$ 1.799,00 no pix com cupom: SAVE10\nhttps://kabum.com.br/p/1"
-    a = analyse([_m(1, base), _m(2, other, hours=1), _m(3, pix, hours=2)])
+    a = study([_m(1, base), _m(2, other, hours=1), _m(3, pix, hours=2)])
     assert {p.status for p in a.posts} == {"included"}
 
 
 def test_forwards_of_the_same_post_are_merged():
     text = f"{CARD}\n💰 R$ 1.799,00"
-    a = analyse(
+    a = study(
         [
             _m(10, text, chat="Src", chat_id=555),
             _m(1, text + "\nvia Src", chat="B", chat_id=2, hours=1, fwd="555:10"),
@@ -80,7 +89,7 @@ def test_probable_reposts_are_grouped_not_merged():
     a_text = f"{CARD}\n💰 R$ 1.799,00\nhttps://s.shopee.com.br/aaa"
     b_text = "🔥 RX 7600 Challenger placa de vídeo\n💵 R$ 1.799,00\nhttps://s.shopee.com.br/bbb"
     late = "RX 7600 placa de vídeo 8GB top\n💵 R$ 1.799,00\nhttps://s.shopee.com.br/ccc"
-    a = analyse(
+    a = study(
         [
             _m(1, a_text),
             _m(2, b_text, chat="B", chat_id=2, hours=5),
@@ -91,14 +100,14 @@ def test_probable_reposts_are_grouped_not_merged():
     assert all(p.status == "included" for p in a.posts)
     assert posts[("A", 1)].probable_group == posts[("B", 2)].probable_group == 1
     assert posts[("C", 3)].probable_group is None  # more than 72 h after the group
-    assert method_values(a.posts, "rx7600", "unspecified") == [D("1799.00")] * 3
-    assert len(method_values(a.posts, "rx7600", "unspecified", collapse_probable=True)) == 2
+    assert method_values(a.posts, "query", "unspecified") == [D("1799.00")] * 3
+    assert len(method_values(a.posts, "query", "unspecified", collapse_probable=True)) == 2
 
 
 def test_exclusions_and_conflicts():
-    a = analyse(
+    a = study(
         [
-            _m(1, "Notebook ASUS V16 RTX 5050\nR$ 5.999"),
+            _m(1, "Notebook Gamer RX 7600S\nR$ 5.999"),
             _m(2, "Processador Ryzen 5 7600 R$ 899"),
             _m(3, f"{CARD}\nsem preço"),
             _m(4, f"{CARD}\nR$ 1.799 no pix\nR$ 1.699 no pix"),
@@ -106,8 +115,8 @@ def test_exclusions_and_conflicts():
         ]
     )
     posts = _by_id(a)
-    assert ("A", 2) not in posts  # not a target model at all
-    assert posts[("A", 1)].reason == "category_laptop"
+    assert ("A", 1) not in posts  # blocked by the user's -x notebook
+    assert ("A", 2) not in posts  # not the user's terms at all
     assert posts[("A", 3)].reason == "no_price_found"
     assert posts[("A", 4)].reason == "no_usable_price"
     assert posts[("A", 4)].method_notes == {"pix": "conflicting_amounts"}
@@ -116,7 +125,7 @@ def test_exclusions_and_conflicts():
 
 def test_window_filter():
     text = f"{CARD}\nR$ 1.799"
-    a = analyse([_m(1, text), _m(2, text + " ", hours=-48)], since=T0 - timedelta(hours=1))
+    a = study([_m(1, text), _m(2, text + " ", hours=-48)], since=T0 - timedelta(hours=1))
     assert [p.message.message_id for p in a.posts] == [1]
 
 
@@ -132,20 +141,29 @@ def test_describe_mean_and_median_are_exact():
     assert describe([]) is None
 
 
-def test_gpu_report_end_to_end(tmp_path, capsys):
+def test_report_end_to_end(tmp_path, capsys):
     archive = tmp_path / "a.jsonl"
     msgs = [
         _m(1, f"{CARD}\n💠 R$ 1.599,99 no Pix\n💳 ou R$ 1.799,99 em até 10x sem juros"),
         _m(2, f"{CARD}\n💠 R$ 1.599,99 no Pix\n💳 ou R$ 1.799,99 em até 10x sem juros", hours=1),
         _m(3, f"{CARD}\n💠 R$ 1.699,00 no Pix", hours=2),
         _m(4, "Placa de vídeo GeForce RTX 5050 8GB\n💵 R$ 2.115\n⭐ 10x sem juros", hours=3),
-        _m(5, "=cmd() RTX 5050 notebook R$ 5.999", hours=4),
+        _m(5, "=cmd() RX 7600 sem preço", hours=4),
     ]
     write_archive(msgs, archive)
     out = tmp_path / "report"
     code = main(
         [
-            "gpu-report",
+            "report",
+            "rx",
+            "7600",
+            "-x",
+            "notebook",
+            "--min-price",
+            "700",
+            "--max-price",
+            "6000",
+            "-a",
             str(archive),
             "--since",
             "2026-10-30",
@@ -157,7 +175,7 @@ def test_gpu_report_end_to_end(tmp_path, capsys):
     )
     assert code == 0
     data = json.loads((out / "summary.json").read_text())
-    pix = data["statistics"]["rx7600"]["pix"]["posts"]
+    pix = data["statistics"]["query"]["pix"]["posts"]
     assert pix == {
         "n": 2,
         "mean": "1649.50",
@@ -165,23 +183,21 @@ def test_gpu_report_end_to_end(tmp_path, capsys):
         "min": "1599.99",
         "max": "1699.00",
     }
-    inst = data["statistics"]["rx7600"]["installments_interest_free"]["posts"]
+    inst = data["statistics"]["query"]["installments_interest_free"]["posts"]
     assert inst["n"] == 1 and inst["median"] == "1799.99"
-    rtx = data["statistics"]["rtx5050"]
-    assert rtx["unspecified"]["posts"]["median"] == "2115.00"
-    assert rtx["installments_interest_free"]["posts"]["median"] == "2115.00"
-    assert data["counts"]["status"] == {"included": 3, "duplicate": 1, "excluded": 1}
+    assert "rtx5050" not in data["statistics"]  # only what the user asked for
+    assert data["counts"]["status"] == {"included": 2, "duplicate": 1, "excluded": 1}
 
     with open(out / "posts.csv", encoding="utf-8", newline="") as fh:
         rows = list(csv.DictReader(fh))
     dup = next(r for r in rows if r["status"] == "duplicate")
     assert dup["duplicate_of"] == "https://t.me/A/1" and dup["hours_after_original"] == "1.0"
-    assert next(r for r in rows if r["reason"] == "category_laptop")["text"].startswith("'=")
+    assert next(r for r in rows if r["reason"] == "no_price_found")["text"].startswith("'=")
     with open(out / "price_points.csv", encoding="utf-8", newline="") as fh:
         points = list(csv.DictReader(fh))
-    assert {p["source"] for p in points} >= {"stated", "price_with_terms"}
+    assert "stated" in {p["source"] for p in points}
     assert all(p["used_in_statistics"] == "" for p in points if p["post_status"] != "included")
     for name in ("posts.csv", "price_points.csv", "summary.md", "summary.json"):
         assert stat.S_IMODE((out / name).stat().st_mode) == 0o600
-    assert "Radeon RX 7600" in (out / "summary.md").read_text()
+    assert "rx 7600" in (out / "summary.md").read_text()
     assert str(out) in capsys.readouterr().out

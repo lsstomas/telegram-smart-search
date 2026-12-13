@@ -3,7 +3,8 @@
 A profile turns any search into a study: the Telegram queries to send, a local
 classifier that decides whether a post is about the target (and why not), and
 an optional plausible price band. ``terms_profile`` covers any product
-("air fryer", "ssd 1tb"); ``gpu_profile`` adds strict graphics-card rules.
+("air fryer", "ssd 1tb"). There are no built-in product presets: what to look for always
+comes from the user's own terms.
 """
 
 from __future__ import annotations
@@ -13,13 +14,23 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
 
-from . import gpu
-from .gpu import Classification
 from .models import Message
 from .search import Query
 from .textutil import extract_urls, is_telegram_url
 
 _AMOUNT = re.compile(r"(?:R\$|US\$|\$)\s?\d|\bpor\s*:?\s*\d[\d.,]*", re.IGNORECASE)
+
+
+@dataclass(frozen=True)
+class Classification:
+    model: str | None  # key of the matched target, or None
+    category: str
+    other_models: tuple[str, ...]
+    reason: str  # why the post is not usable for statistics, or ""
+
+    @property
+    def usable(self) -> bool:
+        return not self.reason
 
 
 @dataclass(frozen=True)
@@ -57,26 +68,6 @@ def terms_profile(
     # Telegram matches one string per search: AND sends the longest term, OR sends each.
     queries = tuple(terms) if any_term else (max(terms, key=len),)
     return Profile("terms", ("query",), {"query": label}, queries, classify, plausible)
-
-
-GPU_QUERIES = {
-    "rx7600": ("7600", "RX7600"),
-    "rx7600xt": ("7600", "RX7600XT"),
-    "rtx5050": ("5050", "RTX5050"),
-}
-
-
-def gpu_profile(models: Sequence[str] = ("rx7600", "rtx5050")) -> Profile:
-    targets = tuple(dict.fromkeys(models))
-    queries = tuple(dict.fromkeys(q for m in targets for q in GPU_QUERIES[m]))
-    return Profile(
-        "gpu",
-        targets,
-        {k: gpu.MODEL_BY_KEY[k].label for k in targets},
-        queries,
-        lambda text: gpu.classify(text, targets),
-        (Decimal("700"), Decimal("6000")),
-    )
 
 
 def offer_filter(profile: Profile) -> Callable[[Message, str], bool]:

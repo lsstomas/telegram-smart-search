@@ -1,5 +1,7 @@
 from decimal import Decimal as D
 
+import pytest
+
 from tgsearch.payment import parse_terms
 
 
@@ -98,3 +100,21 @@ def test_installments_in_parentheses_and_from_price():
 
 def test_original_not_kept_when_not_higher():
     assert parse_terms("De R$ 1.500 por R$ 1.599").original_price is None
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Convide um amigo pra concorrer a R$1.000",
+        "Sorteio de R$ 500 para quem seguir",
+        "Prêmio: R$ 2.000 no Pix",
+        "Participe e concorra ao vale de R$ 300",
+    ],
+)
+def test_raffle_prizes_are_not_prices(line):
+    assert parse_terms(line).points == []
+
+
+def test_zero_width_space_inside_currency_symbol():
+    points = parse_terms("💰 De R​$ 3.072,00 por R​$ 2.050,00").points
+    assert [p.amount for p in points] == [D("2050.00")]

@@ -63,6 +63,70 @@ Deal chats the reference account follows but does not watch yet:
 
 - **Promoções Mind the Headphone**: low volume, niche (headphones and audio).
 
+## More deal channels (found 2026-12-12)
+
+Public channels found with Telegram's global search (queries such as *promoções*, *cupons*,
+*achadinhos*, *hardware promoções*, *ofertas amazon*). Each one was kept only with at least
+20 posts quoting a price (`R$`) in the 48 hours before 2026-12-12 and at least 1,000
+members, which leaves out tiny or brand-new channels that are often spam. Betting, crypto
+and adult channels were excluded by title. Usernames are enough for `sources`.
+
+| Name | Join | Members | Price posts in 48 h |
+|---|---|---|---|
+| Pelando Promoções | [@pelandobr](https://t.me/pelandobr) | 54,407 | 200+ |
+| Economizzando - Descontos, promoções e cupons | [@economizzandodg](https://t.me/economizzandodg) | 6,092 | 200+ |
+| TecnoArt (Promoções de Hardware) 🖥⚡️ | [@tecnoarthardware](https://t.me/tecnoarthardware) | 182,292 | 200+ |
+| Terabyte Ofertas | [@terabyteshopoficial](https://t.me/terabyteshopoficial) | 120,025 | 200+ |
+| 💻💵Hardwares E Promoções💵💻 | [@hardwarresebaratinho](https://t.me/hardwarresebaratinho) | 2,076 | 200+ |
+| xet das promoções 📢 | [@xetdaspromocoes](https://t.me/xetdaspromocoes) | 136,878 | 198 |
+| Achados do Tecnoblog / Ofertas de Tecnologia | [@achadosdotb](https://t.me/achadosdotb) | 17,420 | 198 |
+| Best Promos BR - Promoções e Cupons | [@bestpromosbr](https://t.me/bestpromosbr) | 20,274 | 197 |
+| zFinnY Promos | [@zFinnY](https://t.me/zFinnY) | 70,296 | 196 |
+| Ofertas Critical Hits - Games, Portáteis e Tecnologia | [@ofertasportateis](https://t.me/ofertasportateis) | 4,523 | 195 |
+| gt.OFERTAS | [@gtOFERTAS](https://t.me/gtOFERTAS) | 141,425 | 193 |
+| Clube Kotas / Promoções, Cupons e Descontos | [@ClubeKotas](https://t.me/ClubeKotas) | 71,661 | 193 |
+| La Promotion - Promoções | [@LaPromotion](https://t.me/LaPromotion) | 181,822 | 192 |
+| 💻 PromoHype - Promoções em PC Gamer & Hardware | [@promohypepcgamer](https://t.me/promohypepcgamer) | 2,060 | 190 |
+| PROMOÇÕES - TJGAMING | [@TJGOFERTASs](https://t.me/TJGOFERTASs) | 263,899 | 189 |
+| Promodetudo - Ofertas para você e sua casa 🛒 | [@promosdetudo](https://t.me/promosdetudo) | 30,080 | 182 |
+| 🏠 Ofertas Casa / Bruxo | [@ofertasbruxocasa](https://t.me/ofertasbruxocasa) | 1,024 | 182 |
+| Bambu Lab Brasil - Ofertas / Avisos | [@bambu_lab_br](https://t.me/bambu_lab_br) | 1,613 | 182 |
+| #SuperDicas - Ofertas & Cupons / Mercado Livre / AliExpress | [@superdicaschina](https://t.me/superdicaschina) | 7,134 | 176 |
+| PC DO FAFA PROMOÇÕES | [@pcdofafapromo](https://t.me/pcdofafapromo) | 179,492 | 172 |
+| JP TECH OFERTAS GERAIS | [@jptechofertasgerais](https://t.me/jptechofertasgerais) | 26,039 | 151 |
+| Jersu Indica - Ofertas | [@cuponsjersu](https://t.me/cuponsjersu) | 134,788 | 141 |
+| Top Cupons e Ofertas | [@shopeemilgrau](https://t.me/shopeemilgrau) | 3,891 | 131 |
+| Mega Ofertas do dia! | [@ofertasdodia6](https://t.me/ofertasdodia6) | 2,872 | 122 |
+| juao - cupons | [@juaocupons](https://t.me/juaocupons) | 61,568 | 116 |
+| Marcus Tech - Ofertas 🇧🇷🇨🇳 | [@marcustech](https://t.me/marcustech) | 22,369 | 108 |
+| Garimpo Hardware - Promoções | [@garimpohardware](https://t.me/garimpohardware) | 3,151 | 108 |
+| TÊNIS CERTO CUPONS & PROMOS | [@teniscertocupons](https://t.me/teniscertocupons) | 366,365 | 104 |
+| Mih - Cupons e Descontos✨🛍 | [@PromosdaMih](https://t.me/PromosdaMih) | 29,719 | 99 |
+| CUPONS DE DESCONTO DO PEPE | [@smarteletrobarato](https://t.me/smarteletrobarato) | 18,071 | 91 |
+| OFERTAS Max Dicas / Tech | [@maxdicas](https://t.me/maxdicas) | 15,257 | 91 |
+| 🛒 ACHADINHOS / OFERTAS E CUPONS 🔥 | [@anunciosdasho](https://t.me/anunciosdasho) | 29,738 | 87 |
+| Ofertas do Dia a Dia | [@ofertas_diaadia](https://t.me/ofertas_diaadia) | 4,037 | 84 |
+| SD / CUPONS ✨🚨 | [@sddescontos](https://t.me/sddescontos) | 38,502 | 78 |
+| Thiago Rodrigo 🎁 Cupom de Desconto | [@avidaefeitadedesconto](https://t.me/avidaefeitadedesconto) | 10,462 | 78 |
+| Ofertas do Tt Tech 💸 | [@ttcupons](https://t.me/ttcupons) | 33,432 | 77 |
+| Be!Tech Ofertas | [@betechofertas](https://t.me/betechofertas) | 23,376 | 75 |
+| Fada dos Cupons 🧚✨ | [@fadadoscupons](https://t.me/fadadoscupons) | 85,378 | 70 |
+| Cupons Kabum Magazine Luiza | [@CupomKabum](https://t.me/CupomKabum) | 5,843 | 70 |
+| Shopee Cupons e Ofertas | [@shopeebrcupom](https://t.me/shopeebrcupom) | 10,695 | 62 |
+| 📱 Eletrônicos do Paraguai / Ofertas | [@eletronicosdoparaguai](https://t.me/eletronicosdoparaguai) | 4,375 | 60 |
+| Pxinxa - Descontos | [@pxinxa](https://t.me/pxinxa) | 10,315 | 59 |
+| Promobit - Promoções e Cupons de Desconto | [@cupons_desconto](https://t.me/cupons_desconto) | 32,447 | 59 |
+| MANUAL DA CORRIDA: Cupons e Descontos | [@cuponsdescontoscorrida](https://t.me/cuponsdescontoscorrida) | 15,564 | 55 |
+| Pichau | [@pichauofertas](https://t.me/pichauofertas) | 99,523 | 48 |
+| Guga Aprova 👍 DESCONTOS | [@gugaaprova](https://t.me/gugaaprova) | 7,262 | 47 |
+| Nerd só Cupons do #MercadoLivre cupom | [@CuponsCupomBR](https://t.me/CuponsCupomBR) | 22,003 | 41 |
+| Cupons M / Mercado Livre 🟡🔔 | [@cuponsm](https://t.me/cuponsm) | 15,971 | 30 |
+| 🛒 WL PROMOÇÕES DE HARDWARE's 🛒 | [@WLpromo](https://t.me/WLpromo) | 3,680 | 29 |
+| CT Ofertas / Games | [@ctofertasgames](https://t.me/ctofertasgames) | 6,265 | 26 |
+| Ofertas da Magazine Luiza | [@ofertas_da_magalu](https://t.me/ofertas_da_magalu) | 1,670 | 26 |
+
+`+` means the 200-post sample was full inside the 48 hours.
+
 ## Ready-to-copy `sources`
 
 One chat per line. A line that starts with `#` is a comment; comments at the end of a line
@@ -128,6 +192,108 @@ works for anyone who has joined the chats. Private chats use the numeric ID.
 @HomemCheiroso
 # PromoLab #4
 @opromolab4
+# Pelando Promoções
+@pelandobr
+# Economizzando - Descontos, promoções e cupons
+@economizzandodg
+# TecnoArt (Promoções de Hardware) 🖥⚡️
+@tecnoarthardware
+# Terabyte Ofertas
+@terabyteshopoficial
+# 💻💵Hardwares E Promoções💵💻
+@hardwarresebaratinho
+# xet das promoções 📢
+@xetdaspromocoes
+# Achados do Tecnoblog / Ofertas de Tecnologia
+@achadosdotb
+# Best Promos BR - Promoções e Cupons
+@bestpromosbr
+# zFinnY Promos
+@zFinnY
+# Ofertas Critical Hits - Games, Portáteis e Tecnologia
+@ofertasportateis
+# gt.OFERTAS
+@gtOFERTAS
+# Clube Kotas / Promoções, Cupons e Descontos
+@ClubeKotas
+# La Promotion - Promoções
+@LaPromotion
+# 💻 PromoHype - Promoções em PC Gamer & Hardware
+@promohypepcgamer
+# PROMOÇÕES - TJGAMING
+@TJGOFERTASs
+# Promodetudo - Ofertas para você e sua casa 🛒
+@promosdetudo
+# 🏠 Ofertas Casa / Bruxo
+@ofertasbruxocasa
+# Bambu Lab Brasil - Ofertas / Avisos
+@bambu_lab_br
+# #SuperDicas - Ofertas & Cupons / Mercado Livre / AliExpress
+@superdicaschina
+# PC DO FAFA PROMOÇÕES
+@pcdofafapromo
+# JP TECH OFERTAS GERAIS
+@jptechofertasgerais
+# Jersu Indica - Ofertas
+@cuponsjersu
+# Top Cupons e Ofertas
+@shopeemilgrau
+# Mega Ofertas do dia!
+@ofertasdodia6
+# juao - cupons
+@juaocupons
+# Marcus Tech - Ofertas 🇧🇷🇨🇳
+@marcustech
+# Garimpo Hardware - Promoções
+@garimpohardware
+# TÊNIS CERTO CUPONS & PROMOS
+@teniscertocupons
+# Mih - Cupons e Descontos✨🛍
+@PromosdaMih
+# CUPONS DE DESCONTO DO PEPE
+@smarteletrobarato
+# OFERTAS Max Dicas / Tech
+@maxdicas
+# 🛒 ACHADINHOS / OFERTAS E CUPONS 🔥
+@anunciosdasho
+# Ofertas do Dia a Dia
+@ofertas_diaadia
+# SD / CUPONS ✨🚨
+@sddescontos
+# Thiago Rodrigo 🎁 Cupom de Desconto
+@avidaefeitadedesconto
+# Ofertas do Tt Tech 💸
+@ttcupons
+# Be!Tech Ofertas
+@betechofertas
+# Fada dos Cupons 🧚✨
+@fadadoscupons
+# Cupons Kabum Magazine Luiza
+@CupomKabum
+# Shopee Cupons e Ofertas
+@shopeebrcupom
+# 📱 Eletrônicos do Paraguai / Ofertas
+@eletronicosdoparaguai
+# Pxinxa - Descontos
+@pxinxa
+# Promobit - Promoções e Cupons de Desconto
+@cupons_desconto
+# MANUAL DA CORRIDA: Cupons e Descontos
+@cuponsdescontoscorrida
+# Pichau
+@pichauofertas
+# Guga Aprova 👍 DESCONTOS
+@gugaaprova
+# Nerd só Cupons do #MercadoLivre cupom
+@CuponsCupomBR
+# Cupons M / Mercado Livre 🟡🔔
+@cuponsm
+# 🛒 WL PROMOÇÕES DE HARDWARE's 🛒
+@WLpromo
+# CT Ofertas / Games
+@ctofertasgames
+# Ofertas da Magazine Luiza
+@ofertas_da_magalu
 ```
 
 Keep this list in sync when you add or remove a channel in production. Never add personal

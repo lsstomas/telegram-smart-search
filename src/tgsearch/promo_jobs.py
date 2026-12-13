@@ -96,10 +96,14 @@ def submit_and_wait(
     """Submit a job to watch-live and wait for its result.
 
     Returns None if watch-live is not running so the caller can fall back to opening Telethon.
+    A watch-live that is still starting (catching up on its chats before its first heartbeat)
+    holds the session lock: the job is queued for it instead of waiting on that lock forever.
     """
+    from . import watch
+
     with closing(sqlite3.connect(state, timeout=30)) as db:
         init(db)
-        if not is_live_watcher_active(db):
+        if not is_live_watcher_active(db) and not watch.scan_lock_held(state):
             return None
         now = int(time.time())
         with db:

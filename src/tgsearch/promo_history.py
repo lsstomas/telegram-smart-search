@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import re
+import sqlite3
 import statistics
 import sys
 import unicodedata
@@ -16,7 +18,7 @@ from html import escape
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from . import promo_delivery, promo_menu, watch
+from . import promo_archive, promo_delivery, promo_menu, watch
 from .credentials import resolve
 from .sources.live import (
     chat_kind,
@@ -26,6 +28,8 @@ from .sources.live import (
     open_client,
     to_message,
 )
+
+log = logging.getLogger(__name__)
 
 BRT = ZoneInfo("America/Sao_Paulo")
 MAX_HTML_CHARS = 3700
@@ -101,16 +105,6 @@ def read_sources(sources_file: Path | None) -> list[str]:
 
 
 def search_queries(alert: promo_menu.Alert) -> tuple[str, ...]:
-    if alert.product == "rx7600":
-        return ("rx 7600", "rx7600")
-    if alert.product == "rx7600xt":
-        return ("7600 xt", "7600xt")
-    if alert.product == "17e":
-        return ("iphone 17e",)
-    if alert.product == "17":
-        return ("iphone 17",)
-    if alert.product == "ddr5_16gb":
-        return ("ddr5 16gb", "16gb ddr5", "ddr5 16 gb", "memoria ddr5")
     queries = [alert.label]
     cfg = alert.filter_config()
     for alias in cfg.get("aliases") or []:
@@ -315,6 +309,7 @@ def render_digest(
     ceiling: int | None = None,
     multi_product: bool = False,
     compact_summary: bool = False,
+    note: str = "",
 ) -> tuple[list[str], list[HistoryEntry]]:
     """Return (main_messages, above_ceiling_entries) for clean Option A layout."""
     grouped = group_history_entries(entries)
@@ -329,6 +324,8 @@ def render_digest(
     ]
     if ceiling is not None and not multi_product:
         header_lines.append(f"🎯 <b>Teto:</b> {promo_delivery.money(ceiling)}")
+    if note:
+        header_lines += ["", f"<i>{escape(note)}</i>"]
     header = "\n".join(header_lines)
 
     if not grouped:
@@ -441,6 +438,42 @@ def render_channels(channels: Sequence[ChannelEntry]) -> list[str]:
     return messages
 
 
+# Safety net per search term, far above what a product gets in 6 months of promo channels.
+# Searches stop at the start of the requested period, never at a message count.
+SEARCH_CAP = 20000
+
+
+async def search_period(
+    client, query: str, since: datetime, source_ids: set[int], *, limit: int | None = None
+):
+    """Yield (entity, kind, item) for every post matching `query` since `since`, newest first.
+
+    Only monitored chats (when known) and no private chats or users. Telegram's global
+    search is paged until the first message older than `since`. `limit` stops after that
+    many posts from monitored chats, for samples that do not need the whole period.
+    """
+    seen = 0
+    kept = 0
+    async for item in client.iter_messages(None, search=query, limit=SEARCH_CAP):
+        if item.date and item.date < since:
+            return
+        seen += 1
+        if getattr(item, "is_private", False):
+            continue
+        entity = await item.get_chat()
+        if entity is None:
+            continue
+        kind = chat_kind(entity)
+        if kind == "user" or (source_ids and entity.id not in source_ids):
+            continue
+        yield entity, kind, item
+        kept += 1
+        if limit is not None and kept >= limit:
+            return
+    if seen >= SEARCH_CAP:
+        log.warning("search %r stopped at %d messages before reaching %s", query, seen, since)
+
+
 async def fetch_history_with_client(
     client,
     alerts: Sequence[promo_menu.Alert],
@@ -449,58 +482,104 @@ async def fetch_history_with_client(
 ) -> list[HistoryEntry]:
     since = datetime.now(timezone.utc) - timedelta(hours=hours)
     source_ids = await resolve_source_ids(client, sources_file)
-    limit = 120 if hours <= 24 else (250 if hours <= 168 else (320 if hours <= 720 else 420))
-
-    high_targets: list[tuple[promo_menu.Alert, watch.Profile]] = []
-    real_ceilings: dict[str, int] = {}
-    queries: list[str] = []
-    for alert in alerts:
-        real_ceilings[alert.product] = alert.ceiling
-        high_alert = promo_menu.Alert(
-            alert.id, alert.product, alert.label, 10**9, alert.paused, alert.filters
-        )
-        high_targets.append((high_alert, watch.profile_for_alert(alert)))
-        for q in search_queries(alert):
-            if q not in queries:
-                queries.append(q)
-
+    builder = _EntryBuilder(alerts)
     seen_msgs: set[tuple[int, int]] = set()
-    entries: list[HistoryEntry] = []
-    for query in queries:
-        async for item in client.iter_messages(None, search=query, limit=limit):
-            if item.date and item.date < since:
-                break
-            if getattr(item, "is_private", False):
-                continue
-            entity = await item.get_chat()
-            if entity is None:
-                continue
-            kind = chat_kind(entity)
-            if kind == "user":
-                continue
-            if source_ids and entity.id not in source_ids:
-                continue
+    for query in builder.queries(limit=5):
+        async for entity, kind, item in search_period(client, query, since, source_ids):
             uid = (entity.id, item.id)
             if uid in seen_msgs:
                 continue
             seen_msgs.add(uid)
             message = to_message(entity, item)
-            if not message:
-                continue
-            seen_at = item.date or datetime.now(timezone.utc)
-            for offer in watch.promo_matches(message, kind, high_targets):
-                product = json.loads(offer.key)[0]
-                ceiling = real_ceilings.get(product, 0)
-                total = offer.price + (offer.shipping or 0)
-                entries.append(
-                    HistoryEntry(
-                        offer=offer,
-                        seen_at=seen_at,
-                        within_ceiling=total <= ceiling,
-                        alert_ceiling=ceiling,
-                    )
+            if message:
+                builder.add(message, kind)
+    return builder.entries
+
+
+class _EntryBuilder:
+    """Turns posts into history entries: every offer an alert would send, at any price,
+    marked as within its real ceiling or not."""
+
+    def __init__(self, alerts: Sequence[promo_menu.Alert]) -> None:
+        self.alerts = list(alerts)
+        self.targets: list[tuple[promo_menu.Alert, watch.Profile]] = []
+        self.ceilings: dict[str, int] = {}
+        for alert in alerts:
+            self.ceilings[alert.product] = alert.ceiling
+            high = promo_menu.Alert(
+                alert.id, alert.product, alert.label, 10**9, alert.paused, alert.filters
+            )
+            self.targets.append((high, watch.profile_for_alert(alert)))
+        self.entries: list[HistoryEntry] = []
+
+    def queries(self, *, limit: int | None = None) -> list[str]:
+        out: list[str] = []
+        for alert in self.alerts:
+            terms = [alert.label] + [
+                a.strip()
+                for a in alert.filter_config().get("aliases") or []
+                if isinstance(a, str) and a.strip()
+            ]
+            for q in terms[:limit] if limit else terms:
+                if q not in out:
+                    out.append(q)
+        return out
+
+    def add(self, message, kind: str) -> None:
+        seen_at = message.date or datetime.now(timezone.utc)
+        for offer in watch.promo_matches(message, kind, self.targets):
+            product = json.loads(offer.key)[0]
+            ceiling = self.ceilings.get(product, 0)
+            total = offer.price + (offer.shipping or 0)
+            self.entries.append(
+                HistoryEntry(
+                    offer=offer,
+                    seen_at=seen_at,
+                    within_ceiling=total <= ceiling,
+                    alert_ceiling=ceiling,
                 )
-    return entries
+            )
+
+
+def _open_archive(state: Path):
+    path = promo_archive.archive_path(state)
+    if not promo_archive.usable(path):
+        return None
+    return sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=30)
+
+
+def history_from_archive(
+    state: Path, alerts: Sequence[promo_menu.Alert], hours: int
+) -> list[HistoryEntry] | None:
+    """The history search, read from the local archive (None when there is none yet)."""
+    db = _open_archive(state)
+    if db is None:
+        return None
+    try:
+        since = datetime.now(timezone.utc) - timedelta(hours=hours)
+        builder = _EntryBuilder(alerts)
+        for post in promo_archive.search(db, builder.queries(), since):
+            builder.add(post.message, post.kind)
+        return builder.entries
+    finally:
+        db.close()
+
+
+def archive_note(state: Path | None, hours: int) -> str:
+    """Says when the archive does not cover the whole period yet (empty when it does)."""
+    if state is None:
+        return ""
+    db = _open_archive(state)
+    if db is None:
+        return ""
+    try:
+        return promo_archive.coverage_note(db, datetime.now(timezone.utc) - timedelta(hours=hours))
+    finally:
+        db.close()
+
+
+def archive_ready(state: Path | None) -> bool:
+    return state is not None and promo_archive.usable(promo_archive.archive_path(state))
 
 
 async def fetch_channels_with_client(
@@ -554,8 +633,12 @@ def search_history(
     """Run an on-demand Telegram history search (via watch-live if running, else direct)."""
     from . import promo_jobs
 
+    local = history_from_archive(state, alerts, hours)
+    if local is not None:
+        return local
     resolved = resolve_sources_file(sources_file)
-    timeout = 70.0 if hours > 720 else 45.0
+    # The whole period is searched: 6 months of a popular product takes about 2 minutes.
+    timeout = 300.0 if hours > 720 else (120.0 if hours > 168 else 60.0)
     delegated = promo_jobs.submit_and_wait(
         state,
         "history",
@@ -593,119 +676,134 @@ def list_monitored_channels(
         return asyncio.run(_fetch_channels(resolved, session))
 
 
-def _broad_audit_queries(alert: promo_menu.Alert) -> tuple[str, ...]:
-    base = list(search_queries(alert))
-    # Also add distinctive model tokens (containing digits) and hyphen/space variants
-    for tok in alert.label.split():
-        clean = tok.strip("()[].,")
-        if len(clean) >= 4 and any(ch.isdigit() for ch in clean):
-            for variant in (clean, clean.replace("-", " "), clean.replace("-", "")):
-                if variant and variant not in base:
-                    base.append(variant)
-    return tuple(base[:5])
+CORPUS_DAYS = 180
+CORPUS_TEXT_LIMIT = promo_archive.MAX_TEXT
+# From the archive: the newest posts of every search, capped so testing a rule (about
+# 1 ms per post) stays a few seconds.
+CORPUS_MAX = 3000
+# The AI's sample: the newest posts of each search, up to 6 months back. Plenty to build
+# and test a rule, and quick enough to wait for in the chat.
+CORPUS_PER_QUERY = 1500
 
 
-async def audit_alert_with_client(
+def corpus_queries(label: str, aliases: Sequence[str]) -> tuple[str, ...]:
+    """Telegram searches that find how the channels write this product.
+
+    The full name, each variation, and the product's own words without sizes and
+    numbers ("windfree" for "Windfree 12"), so posts that write the model differently
+    are also tested: those are the ones a rule may be missing.
+    """
+    from .promo_tuning import core_terms
+
+    queries: list[str] = []
+
+    def add(query: str) -> None:
+        query = " ".join(query.split())
+        if query and query.casefold() not in {q.casefold() for q in queries}:
+            queries.append(query)
+
+    add(label)
+    core = core_terms(label)
+    add(" ".join(core))
+    for alias in aliases:
+        add(alias)
+    for token in sorted(core, key=len, reverse=True)[:1]:
+        if len(token) >= 5:
+            add(token)
+    return tuple(queries[:6])
+
+
+async def collect_corpus_with_client(
     client,
-    alert: promo_menu.Alert,
+    label: str,
+    aliases: Sequence[str],
     sources_file: Path | None,
-) -> dict:
-    """Collect real matched AND rejected channel posts (last 180d) for AI alert review."""
-    since = datetime.now(timezone.utc) - timedelta(days=180)
+    *,
+    days: int = CORPUS_DAYS,
+) -> list[dict]:
+    """Posts from the monitored chats in the last months that mention the product."""
+    since = datetime.now(timezone.utc) - timedelta(days=days)
     source_ids = await resolve_source_ids(client, sources_file)
-    queries = _broad_audit_queries(alert)
-
-    high_alert = promo_menu.Alert(
-        alert.id, alert.product, alert.label, 10**9, alert.paused, alert.filters
-    )
-    target = [(high_alert, watch.profile_for_alert(alert))]
-
-    seen_msgs: set[tuple[int, int]] = set()
-    matched_prices: list[int] = []
-    matched_samples: list[str] = []
-    missed_samples: list[str] = []
-    total = 0
-    matched_count = 0
-
-    for query in queries:
-        async for item in client.iter_messages(None, search=query, limit=140):
-            if item.date and item.date < since:
-                break
-            if getattr(item, "is_private", False):
-                continue
-            entity = await item.get_chat()
-            if entity is None:
-                continue
-            kind = chat_kind(entity)
-            if kind == "user":
-                continue
-            if source_ids and entity.id not in source_ids:
-                continue
+    seen: set[tuple[int, int]] = set()
+    posts: list[dict] = []
+    for query in corpus_queries(label, aliases):
+        async for entity, kind, item in search_period(
+            client, query, since, source_ids, limit=CORPUS_PER_QUERY
+        ):
             uid = (entity.id, item.id)
-            if uid in seen_msgs:
+            if uid in seen:
                 continue
-            seen_msgs.add(uid)
+            seen.add(uid)
             message = to_message(entity, item)
-            if not message:
+            if not message or not message.text.strip():
                 continue
-            total += 1
-            offers = list(watch.promo_matches(message, kind, target))
-            dt_str = (item.date or datetime.now(timezone.utc)).astimezone(BRT).strftime("%d/%m")
-            snippet = " ".join(message.text.splitlines()[:3])[:140]
-            if offers:
-                matched_count += 1
-                matched_prices.append(offers[0].price)
-                if len(matched_samples) < 8:
-                    matched_samples.append(
-                        f"[{dt_str} · {promo_delivery.money(offers[0].price)}] {snippet}"
-                    )
-            else:
-                if len(missed_samples) < 8:
-                    missed_samples.append(f"[{dt_str}] {snippet}")
-
-    stats: dict = {
-        "total": total,
-        "matched": matched_count,
-        "missed": total - matched_count,
-        "min_brl": "N/A",
-        "median_brl": "N/A",
-        "max_brl": "N/A",
-    }
-    if matched_prices:
-        stats["min_brl"] = promo_delivery.money(min(matched_prices))
-        stats["median_brl"] = promo_delivery.money(int(round(statistics.median(matched_prices))))
-        stats["max_brl"] = promo_delivery.money(max(matched_prices))
-
-    return {
-        "stats": stats,
-        "matched_samples": matched_samples,
-        "missed_samples": missed_samples,
-    }
+            posts.append(
+                {
+                    "text": message.text[:CORPUS_TEXT_LIMIT],
+                    "chat": message.chat,
+                    "link": message.link,
+                    "kind": kind,
+                    "date": (item.date or datetime.now(timezone.utc)).isoformat(),
+                }
+            )
+    return posts
 
 
-def audit_alert_for_review(
+def corpus_from_archive(state: Path, label: str, aliases: Sequence[str]) -> list[dict] | None:
+    db = _open_archive(state)
+    if db is None:
+        return None
+    try:
+        since = datetime.now(timezone.utc) - timedelta(days=CORPUS_DAYS)
+        posts = [
+            {
+                "text": post.message.text[:CORPUS_TEXT_LIMIT],
+                "chat": post.message.chat,
+                "link": post.message.link,
+                "kind": post.kind,
+                "date": (post.message.date or datetime.now(timezone.utc)).isoformat(),
+            }
+            for post in promo_archive.search(
+                db, corpus_queries(label, aliases), since, limit_per_term=CORPUS_PER_QUERY
+            )
+        ]
+    finally:
+        db.close()
+    posts.sort(key=lambda p: p["date"], reverse=True)
+    return posts[:CORPUS_MAX]
+
+
+def collect_corpus(
     state: Path,
-    alert: promo_menu.Alert,
+    label: str,
+    aliases: Sequence[str],
     *,
     sources_file: Path | None = None,
     session: Path | None = None,
-) -> dict:
-    """Gather 180-day real channel evidence for an alert (via watch-live if active)."""
+) -> list[dict]:
+    """Gather real posts about a product (via watch-live if active, else directly)."""
     from . import promo_jobs
 
+    local = corpus_from_archive(state, label, aliases)
+    if local is not None:
+        return local
     resolved = resolve_sources_file(sources_file)
     delegated = promo_jobs.submit_and_wait(
         state,
-        "audit_alert",
-        {"alert_id": alert.id, "sources_file": str(resolved) if resolved else ""},
-        timeout=55.0,
+        "corpus",
+        {
+            "label": label,
+            "aliases": list(aliases),
+            "sources_file": str(resolved) if resolved else "",
+        },
+        timeout=180.0,
     )
     if delegated is not None:
-        return delegated
+        return list(delegated.get("posts") or [])
 
-    async def _direct() -> dict:
+    async def _direct() -> list[dict]:
         async with open_client(resolve(), session or default_session_path()) as client:
-            return await audit_alert_with_client(client, alert, resolved)
+            return await collect_corpus_with_client(client, label, aliases, resolved)
 
     with watch._scan_lock(state):
         return asyncio.run(_direct())

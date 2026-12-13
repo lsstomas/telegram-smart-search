@@ -22,11 +22,12 @@ from .extract import (
     _SP,
     COUPON_RE,
     PRICE_RE,
+    PRIZE_BEFORE,
     _coupon_ok,
     _currency,
     parse_amount,
 )
-from .textutil import normalize
+from .textutil import normalize, strip_invisible
 
 METHODS = ("pix", "boleto", "card_1x", "installments", "upfront", "unspecified")
 UPFRONT_METHODS = ("pix", "boleto", "card_1x", "upfront", "unspecified")
@@ -42,6 +43,8 @@ _INSTALLMENT_AFTER = re.compile(
     r"^\W*(?:(?:em|ate|parcelado|parcelados|no|cartao|credito|de|ou|/)\W+){0,4}"
     r"(?P<n>\d{1,2})\s?x(?![a-z0-9])"
 )
+# "R$ 300 parcelado" without the number of installments: not a price to compare.
+_UNCOUNTED_INSTALLMENTS = re.compile(r"^\W*(?:parcelad[oa]s?|nas\s+parcelas)\b(?!\W+(?:em\W+)?\d)")
 _ORIGINAL = re.compile(r"(?:\bde|\bantes|\bera|\bnormal|\bpreco\s+cheio)\W*$")
 _FROM = re.compile(r"\bpartir\W+de\W*$")
 _PIX = re.compile(r"\bpix\b")
@@ -183,6 +186,8 @@ def _parse_line(raw: str, number: int, terms: Terms) -> None:
         if amount is None or amount <= 0:
             continue
         before, after = _context(norm, *m.span())
+        if PRIZE_BEFORE.search(before):
+            continue
         if _OTHER_BEFORE.search(before) and not _WITH_COUPON.search(before[-25:]):
             _discount(terms, amount, before)
             continue
@@ -198,6 +203,8 @@ def _parse_line(raw: str, number: int, terms: Terms) -> None:
         if inst and 2 <= int(inst.group("n")) <= 48:
             n = int(inst.group("n"))
             _stated_installments(terms, amount, currency, number, n, interest, rate, coupon_applied)
+            continue
+        if _UNCOUNTED_INSTALLMENTS.search(after):
             continue
         if _TOTAL_BEFORE.search(before) and any(
             p.line == number and p.method == "installments" for p in terms.points
@@ -221,6 +228,8 @@ def _parse_line(raw: str, number: int, terms: Terms) -> None:
                 continue
             before, after = _context(norm, m.start("num"), m.end("num"))
             if _BARE_UNIT_AFTER.search(after) or _OTHER_AFTER.search(after):
+                continue
+            if PRIZE_BEFORE.search(before):
                 continue
             method = _upfront_method(before, after, norm)
             terms.points.append(
@@ -321,6 +330,7 @@ def _apply_cues_from_other_lines(lines: list[str], terms: Terms) -> None:
 
 def parse_terms(text: str) -> Terms:
     terms = Terms()
+    text = strip_invisible(text)
     lines = text.splitlines()
     for number, line in enumerate(lines, 1):
         _parse_line(line, number, terms)

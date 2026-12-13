@@ -200,37 +200,26 @@ def build_parser() -> argparse.ArgumentParser:
     _add_days(fetch)
     _add_session(fetch)
 
-    models = ("rx7600", "rtx5050", "rx7600xt")
-
-    def study_target(p: argparse.ArgumentParser, gpu: bool) -> None:
-        if gpu:
-            p.set_defaults(profile="gpu", terms=[], exclude=[], any_term=False)
-            p.set_defaults(min_price=None, max_price=None)
-        else:
-            p.add_argument("terms", nargs="*", metavar="TERM", help="what to look for")
-            p.add_argument("--profile", choices=("gpu",), help="built-in profile instead of terms")
-            p.add_argument("--any", dest="any_term", action="store_true", help="any term matches")
-            p.add_argument(
-                "-x", "--exclude", action="append", default=[], metavar="TERM", help="drop TERM"
-            )
-            p.add_argument("--min-price", type=_price, help="lowest plausible price")
-            p.add_argument("--max-price", type=_price, help="highest plausible price")
+    def study_target(p: argparse.ArgumentParser) -> None:
+        p.add_argument("terms", nargs="+", metavar="TERM", help="what to look for")
+        p.add_argument("--any", dest="any_term", action="store_true", help="any term matches")
         p.add_argument(
-            "--model", action="append", choices=models, help="GPU model (with the gpu profile)"
+            "-x", "--exclude", action="append", default=[], metavar="TERM", help="drop TERM"
         )
+        p.add_argument("--min-price", type=_price, help="lowest plausible price")
+        p.add_argument("--max-price", type=_price, help="highest plausible price")
 
-    for name, gpu, help_text in (
-        ("scan", False, "find offers for any terms in your chats and save them to an archive"),
-        ("gpu-fetch", True, "scan with the GPU profile (RX 7600 / RTX 5050)"),
+    for name, help_text in (
+        ("scan", "find offers for any terms in your chats and save them to an archive"),
     ):
         p = sub.add_parser(name, help=help_text)
-        study_target(p, gpu)
+        study_target(p)
         p.add_argument(
             "--query",
             dest="queries",
             action="append",
             metavar="QUERY",
-            help="Telegram search string to send (default: from the terms or profile)",
+            help="Telegram search string to send (default: from the terms)",
         )
         p.add_argument("--days", type=int, default=30, help="look back this many days")
         p.add_argument("--channels-only", action="store_true", help="skip supergroups and groups")
@@ -241,24 +230,20 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--archive", type=Path, help="JSONL file to write")
         _add_session(p)
 
-    for name, gpu, help_text in (
-        ("report", False, "analyse archived offers: prices per payment method, trends, HTML"),
-        ("gpu-report", True, "report with the GPU profile"),
+    for name, help_text in (
+        ("report", "analyse archived offers: prices per payment method, trends, HTML"),
     ):
         p = sub.add_parser(name, help=help_text)
-        if gpu:
-            p.add_argument("archives", nargs="+", type=Path, metavar="ARCHIVE", help="JSONL file")
-        else:  # positional terms, so the archives go in an option
-            p.add_argument(
-                "-a",
-                "--archive",
-                dest="archives",
-                type=Path,
-                action="append",
-                required=True,
-                help="JSONL archive written by scan (repeatable)",
-            )
-        study_target(p, gpu)
+        p.add_argument(  # positional terms, so the archives go in an option
+            "-a",
+            "--archive",
+            dest="archives",
+            type=Path,
+            action="append",
+            required=True,
+            help="JSONL archive written by scan (repeatable)",
+        )
+        study_target(p)
         p.add_argument("--days", type=int, default=30, help="window ending now (default 30)")
         p.add_argument("--since", type=_date, help="window start (overrides --days)")
         p.add_argument("--until", type=_date, help="window end, inclusive (default now)")
@@ -275,6 +260,16 @@ def build_parser() -> argparse.ArgumentParser:
     menu.add_argument("--state", type=Path, required=True, help="persistent SQLite database")
     menu.add_argument("--sources", type=Path, help="file with monitored channel IDs")
     _add_session(menu)
+    health = sub.add_parser(
+        "promo-health", help="optional PromoBot health alerts through ntfy (for a timer)"
+    )
+    health.add_argument(
+        "action", choices=("check", "summary"), help="check: alert on changes; summary: daily"
+    )
+    health.add_argument("--state", type=Path, required=True, help="persistent SQLite database")
+    health.add_argument(
+        "--dry-run", action="store_true", help="print what would be sent instead of sending"
+    )
     return parser
 
 
@@ -395,12 +390,8 @@ def _cmd_fetch(args: argparse.Namespace) -> int:
 
 
 def _profile(args: argparse.Namespace):
-    from .profiles import gpu_profile, terms_profile
+    from .profiles import terms_profile
 
-    if args.profile == "gpu":
-        return gpu_profile(args.model or ("rx7600", "rtx5050"))
-    if args.model:
-        raise ValueError("--model needs --profile gpu")
     plausible = None
     if args.min_price is not None or args.max_price is not None:
         plausible = (args.min_price or Decimal("0.01"), args.max_price or Decimal("1e12"))
@@ -507,6 +498,23 @@ def _cmd_watch_live(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_promo_health(args: argparse.Namespace) -> int:
+    from . import promo_health
+    from .credentials import LiveConfigError
+
+    send = promo_health.print_sender if args.dry_run else promo_health.ntfy_sender()
+    if send is None:
+        raise LiveConfigError(
+            "Configure NTFY_URL e TGSEARCH_HEALTH_NTFY_TOPIC (ou TGSEARCH_NTFY_TOPIC), "
+            "ou use --dry-run."
+        )
+    if args.action == "summary":
+        send("Resumo diário do PromoBot", promo_health.summary_text(args.state), "low", "bar_chart")
+    else:
+        promo_health.check(args.state, send)
+    return 0
+
+
 def _cmd_promo_menu(args: argparse.Namespace) -> int:
     import os
     import re
@@ -530,10 +538,10 @@ _LIVE_COMMANDS = {
     "chats": _cmd_chats,
     "fetch": _cmd_fetch,
     "scan": _cmd_scan,
-    "gpu-fetch": _cmd_scan,
     "watch": _cmd_watch,
     "watch-live": _cmd_watch_live,
     "promo-menu": _cmd_promo_menu,
+    "promo-health": _cmd_promo_health,
 }
 
 
@@ -568,7 +576,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         except ValueError as exc:
             print(f"tgsearch: {exc}", file=sys.stderr)
             return 2
-    if args.command in ("report", "gpu-report"):
+    if args.command == "report":
         try:
             return _cmd_report(args)
         except (OSError, ValueError) as exc:

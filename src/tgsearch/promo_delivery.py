@@ -97,7 +97,12 @@ class Bot:
         return data["result"]
 
     def message(self, text: str, *, message_id: int | None = None, **options):
-        args = {"chat_id": self.chat_id, "text": text, **options}
+        # Telegram rejects explicit nulls ("object expected as reply markup"), so drop them.
+        args = {
+            "chat_id": self.chat_id,
+            "text": text,
+            **{key: value for key, value in options.items() if value is not None},
+        }
         if message_id is not None:
             return self.call("editMessageText", message_id=message_id, **args)
         return self.call("sendMessage", **args)

@@ -139,12 +139,12 @@ def _offers_table(offers: list[TopOffer]) -> str:
             f"{escape(METHOD_LABELS.get(o.price.method, o.price.method))}</span></td>"
             f"<td>{_link(msg.link, title)}<br>"
             + "".join(f"<span class='tag'>{escape(t)}</span>" for t in tags)
-            + f"</td><td>{escape(post.store or '–')}</td><td>{escape(post.brand or '–')}</td>"
+            + f"</td><td>{escape(post.store or '–')}</td>"
             f"<td>{msg.date.date().isoformat()}<br><span class='muted'>{escape(msg.chat)}</span></td></tr>"
         )
     return (
         "<div class='scroll'><table><tr><th class='n'>Price</th><th>Post</th><th>Store</th>"
-        f"<th>Brand</th><th>Date / chat</th></tr>{''.join(rows)}</table></div>"
+        f"<th>Date / chat</th></tr>{''.join(rows)}</table></div>"
     )
 
 
@@ -212,8 +212,6 @@ def render(
         parts.append(_groups_table(t.events, "Promotion dates (±1 day)"))
         parts.append(_split_table(t.coupon, "Coupons"))
         parts.append(_split_table(t.stores, "Stores"))
-        if any(k != "not identified" for k in t.brands):
-            parts.append(_split_table(t.brands, "Brands"))
     reasons = "".join(
         f"<tr><td>{escape(r)}</td><td class='n'>{n}</td></tr>" for r, n in counts["reasons"].items()
     )

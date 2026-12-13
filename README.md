@@ -35,7 +35,9 @@ VPS, with their own Telegram account and their own bot.
 - **PromoBot**, a personal alert bot:
   - New posts are matched against your alerts as they arrive, with 1–3 s of delay.
   - You manage alerts from a menu inside your private chat with the bot: product, price
-    ceiling, blocked and required words, minimum price, pause and resume.
+    ceiling, blocked and required words, search variations, minimum price, pause and resume.
+  - **Your rules, not the code's.** There are no built-in products: every alert is a rule
+    you create in the bot, saved in your own state file, never in the repository.
   - Each offer arrives as one message, edited instead of re-sent when the same offer is
     reposted. A price drop, restock or new store sends a new message.
   - You can ask for the offers of the last 24 hours, 7 days, month or 6 months, and list the
@@ -52,6 +54,13 @@ decimal arithmetic. Sessions, credentials, the PromoBot state, archives and repo
 `0600` files in `0700` directories under `~/.config` and `~/.local/share`, never inside the
 project.
 
+**The post archive.** `watch-live` keeps the text of every post from your watched chats
+for the last 180 days in `posts-archive.sqlite3`, next to the state file, so history
+searches and AI reviews read it locally instead of searching Telegram. It stores the text,
+chat, date, link and the links hidden in the text; no media. Posts older than 180 days are
+deleted once a day. You can delete the file at any time: alerts are not affected, and
+`watch-live` builds it again.
+
 **What Telegram sees.** Two connections, both to Telegram only:
 
 - **Your account** (Telethon, MTProto) lists your chats, searches them and reads their
@@ -67,10 +76,10 @@ project.
 - **AI suggestions and reviews.** These run only when an AI command is configured
   (`TGSEARCH_AI_CMD`), or, for existing installs, when an `agy` executable is found (see
   [AI review](#ai-review-optional)). Whatever provider your command uses then receives:
-  - for **Sugerir com IA**: the product name you typed and your price ceiling;
-  - for **/revisar**: the alert's name, ceiling and filters, price statistics, and up to 16
-    snippets of real posts from your watched chats in the last 6 months. Each snippet is the
-    post's first three lines, up to 140 characters, with its date and price.
+  - for **Sugerir com IA**, a new alert's suggestion and **/revisar**: the alert's name,
+    ceiling and filters, price statistics, and up to about 40 snippets of real posts from
+    your watched chats in the last 6 months (up to 220 characters each, with the price the
+    rule read). A second round, when needed, sends up to 16 more snippets.
 - **ntfy.** Each new alert (title, store, seller, price, payment, coupon, freight and links)
   is also sent to the ntfy server at `NTFY_URL`.
 
@@ -126,11 +135,22 @@ Two long-running processes share one SQLite file (the *state*):
 
 | Process | Role |
 |---------|------|
-| `tgsearch watch-live` | Keeps one connection open with **your account**. Every new post in the chats listed in your *sources* file is matched against your active alerts, and matches go out through your bot within 1–3 s. Every 10 minutes it also reads anything it missed (after a restart or a network drop). It runs the history, review and channel-list searches the menu asks for, so only one process ever uses your Telegram session. |
+| `tgsearch watch-live` | Keeps one connection open with **your account**. Every new post in the chats listed in your *sources* file is matched against your active alerts, and matches go out through your bot within 1–3 s. Every 10 minutes it also reads anything it missed (after a restart or a network drop). Every post is also saved in the post archive (see below). It runs the channel-list search the menu asks for, so only one process ever uses your Telegram session. |
 | `tgsearch promo-menu` | Talks to **your bot**. It answers only your own user ID (`TGSEARCH_BOT_CHAT_ID`), in a private chat, and ignores everyone else. Alerts and menu state are saved in the state file. |
 
-If `watch-live` is not running, the menu opens its own Telegram connection for history
-searches. A file lock keeps the two from ever using the session at the same time.
+**History in seconds.** History searches and AI reviews read the post archive: any period,
+in a second or two, with the alert matcher deciding exactly as it does live. The first time
+`watch-live` runs it downloads the last 180 days of every watched chat in the background, a
+page per second (a few hours for dozens of busy chats); a chat added later is downloaded
+the same way. Until a download finishes, results say from which date they are complete.
+Once a day posts older than 180 days are deleted and their disk space is given back, so the
+archive stays the size of that window (a few GB at most for 75 busy channels). Every 5
+minutes `watch-live` writes `posts-archive-status.json` beside it (post count, size,
+coverage, last post), for health checks.
+
+Without an archive (an install that never ran `watch-live`), the menu searches Telegram
+directly, opening its own connection if `watch-live` is not running. A file lock keeps the
+two from ever using the session at the same time.
 
 `tgsearch watch` is the older polling alternative: one pass over the chats per run, meant
 for a timer (for example every 2 minutes). It takes the same `--chat`, `--sources` and
@@ -162,7 +182,7 @@ per line, as a `@username` or a numeric ID.
 
 To get started, copy the ready-to-copy block at the end of
 [docs/CHANNELS.md](docs/CHANNELS.md), the curated list of Brazilian deal channels the
-reference instance watches. Join each chat before you add it. The format is described in
+author's instance watches. Join each chat before you add it. The format is described in
 [deploy/sources.example](deploy/sources.example).
 
 ### Try it on your PC
@@ -207,8 +227,8 @@ Then refine it under **Filtros**:
 - **Obrigatórias**: words a post must also contain.
 - **Preço mínimo**: rejects posts below a price, which keeps accessories out.
 - **Bloquear usados/vitrine** (on by default) and **Exigir link da loja**.
-- **Variações de busca**: alternative spellings that also match (`tb21px`, `tb 21px`). Only
-  the AI suggestions add them.
+- **Variações de busca**: alternative spellings that also match (`tb21px`, `tb 21px`). Type
+  them yourself, or accept them from the AI suggestions.
 
 **Notifications.** One message per offer, with the product, store, seller when stated,
 price, payment method, installments and interest, coupon, confirmed freight, an **Abrir
@@ -220,16 +240,26 @@ oferta** button and links to the source posts. Repeated posts don't spam you:
 - A different store or coupon, a freight change, a restock, or a price drop of at least
   **R$ 10** sends a new message.
 
-The reference instance also has built-in rule sets for the RX 7600 and RX 7600 XT, the
-iPhone 17 and 17e with 256 GB, and 1×16 GB DDR5 desktop RAM. `TGSEARCH_SEED_DEFAULTS=1` creates
-the first four as alerts on startup. Alerts you create in the menu use the word rules above.
+**Every rule is yours.** The code ships no product presets and no default alerts: a fresh
+install starts with an empty list, and each person builds their own alerts in the bot. They
+live only in the state file (`watch.sqlite3`), so they never end up in the repository and
+survive updates. Back the file up to keep them (see [Deploy on a VPS](#deploy-on-a-vps)).
 
 ### AI review (optional)
 
-Two menu actions can ask an AI for help: **Sugerir com IA**, which proposes blocked words,
-search variations and a minimum price for a product, and **/revisar**, which audits an
-alert against 6 months of real posts from your chats and proposes better filters and,
-sometimes, a better ceiling. Nothing is applied until you tap a button.
+The AI helps build an alert's rule when you create it, from **Sugerir com IA** in an
+alert's filters, and from **/revisar**. All three work the same way:
+
+1. The bot searches your watched chats for the last 6 months of posts about the product,
+   including posts that write it differently.
+2. The AI sees real examples: what the rule catches, what its filters remove, and similar
+   posts it does not match. It is also told exactly how the bot compares words and numbers.
+3. Its proposal is replayed over those posts with the monitor's own matcher. If it stops
+   catching offers priced like the product, or still lets through prices far below the
+   median, those posts go back to the AI for a second, final answer.
+4. You see what the current rule and the proposal would have done with the same posts (how
+   many alerts, prices, what the filters remove) and choose. Nothing is applied until you
+   tap a button.
 
 The AI step is **optional and off by default**. Without it, alerts are created directly and
 the AI buttons explain how to turn it on. To use it, point `TGSEARCH_AI_CMD` at any
@@ -243,8 +273,8 @@ command-line tool that follows this contract:
 - It runs in an empty temporary directory, without tgsearch's own secrets in its
   environment: the bot token, `TGSEARCH_BOT_CHAT_ID`, the Telegram API credentials and the
   ntfy settings are removed. Variables like `GEMINI_API_KEY` pass through.
-- It must answer within 40 s for suggestions and 55 s for reviews, or within
-  `TGSEARCH_AI_TIMEOUT` seconds (5 to 600) if you set it.
+- It must answer within 75 s per round, or within `TGSEARCH_AI_TIMEOUT` seconds (5 to 600)
+  if you set it.
 
 Set the variables in the env file (`~/.config/tgsearch-watch/promobot.env`):
 
@@ -290,7 +320,7 @@ logged.
 
 **Before you turn it on**, two things to know:
 
-- **Privacy.** `/revisar` sends real post snippets to the AI provider; see the
+- **Privacy.** The AI receives real post snippets to the AI provider; see the
   [privacy model](#privacy-model).
 - **Trust.** The command runs as your user and can read your files, including the Telegram
   session. Those post snippets were written by strangers and could try to instruct the
@@ -330,14 +360,14 @@ Environment variables:
 | `TGSEARCH_AI_CMD` | `promo-menu` | AI command for suggestions and reviews ([contract](#ai-review-optional)). Unset: `agy` if installed, otherwise off. |
 | `TGSEARCH_AI_MODEL` | `promo-menu` | Model passed to `agy`. Default `gemini-4-neon-medium`. Other commands see it in their environment. |
 | `TGSEARCH_AI_EFFORT` | `promo-menu` | Effort passed to `agy`. Default `medium`. |
-| `TGSEARCH_AI_TIMEOUT` | `promo-menu` | Seconds to wait for the AI command (5–600). Default 40 for suggestions, 55 for reviews. |
+| `TGSEARCH_AI_TIMEOUT` | `promo-menu` | Seconds to wait for the AI command (5–600). Default 75 per round. |
 | `TGSEARCH_DISABLE_AI` | `promo-menu` | `1` turns the AI step off, whatever is installed. |
 | `NTFY_ENABLED` | `watch-live`, `watch` | `1` also sends alerts to ntfy. |
 | `NTFY_URL` | same | ntfy server base URL, such as `https://ntfy.sh`. |
 | `TGSEARCH_NTFY_TOPIC` | same | ntfy topic. `NTFY_TOPIC` is read when this is unset. |
 | `TGSEARCH_NTFY_PRIORITY` | same | `min`, `low`, `default`, `high`, `urgent` or `1`–`5`. Default `urgent`. |
-| `TGSEARCH_SEED_DEFAULTS` | `promo-menu`, `watch-live`, `watch` | `1` creates the reference instance's four alerts (RX 7600 and RX 7600 XT up to R$ 1,700; iPhone 17e 256 GB up to R$ 3,700; iPhone 17 256 GB up to R$ 4,800). |
-| `TGSEARCH_BOT_TOKEN` | `watch` | Legacy: with no `TGSEARCH_PROMOBOT_TOKEN`, `watch` sends one fixed digest per run to this bot (RX 7600 and RX 7600 XT up to R$ 1,700; iPhone 17e and 17 256 GB up to R$ 3,700 and R$ 4,800). New installs don't need it. |
+| `TGSEARCH_HEALTH_NTFY_TOPIC` | `promo-health` | ntfy topic for the optional [health alerts](#health-alerts-optional). Default: `TGSEARCH_NTFY_TOPIC`. |
+| `TGSEARCH_HEALTH_MAX_GB` | `promo-health` | Post archive size that triggers an alert. Default `6`. |
 
 Files:
 
@@ -474,11 +504,13 @@ yours) and run `systemctl --user daemon-reload` before restarting.
 ```bash
 systemctl --user stop promobot-menu promobot-watch
 (umask 077 && tar -C ~ -czf ~/tgsearch-backup-$(date +%F).tar.gz \
+    --exclude='posts-archive*' \
     .config/tgsearch .config/tgsearch-watch .local/share/tgsearch-watch)
 systemctl --user start promobot-watch promobot-menu
 ```
 
-Stopping first leaves the SQLite file consistent. The archive holds your session and bot
+Stopping first leaves the SQLite file consistent. The post archive is left out: it can be
+large, and `watch-live` downloads it again after a restore. The archive holds your session and bot
 token: store it like a password, or leave `.local/share/tgsearch-watch/account.session` out
 and log in again with `tgsearch auth` when you restore.
 
@@ -501,6 +533,48 @@ to use a second session of your own.
   mistyped. If a numeric ID fails for a chat you did join, stop the services and run
   `tgsearch chats --include-groups` once so the session learns it.
 
+### Health alerts (optional)
+
+If you already use [ntfy](#push-notifications-with-ntfy-optional), PromoBot can also tell
+you when something is wrong with it, through `tgsearch promo-health` and two timers in
+`deploy/systemd/optional/`. Every 5 minutes it checks:
+
+| Alert | When |
+|-------|------|
+| PromoBot fora do ar | `promobot-watch` or `promobot-menu` stopped in two checks in a row (a restart takes seconds) |
+| Arquivo do PromoBot parado | `watch-live` has not updated the archive status for 20 minutes |
+| PromoBot sem posts novos | no new post from any watched chat for 6 hours: the Telegram session may have dropped |
+| Arquivo do PromoBot grande | the post archive is above `TGSEARCH_HEALTH_MAX_GB` (default 6 GB) |
+| Limpeza do PromoBot atrasada | the daily cleanup of old posts has not run for 26 hours |
+| Arquivo do PromoBot pronto | once, when the first download of the last 180 days finishes |
+
+A problem is sent when it starts, again every 6 hours while it lasts, and a short
+*Normalizou* note follows when it is over; nothing is sent while all is well. At 09:00 a
+daily summary shows whether the services are up and the archive's size and coverage. Only
+service states and the archive's counters are read: no posts, no alerts.
+
+Add to the env file a topic of its own, so these do not mix with the offers (or leave it
+out to use `TGSEARCH_NTFY_TOPIC`):
+
+```sh
+NTFY_URL=https://ntfy.sh
+TGSEARCH_HEALTH_NTFY_TOPIC=another-long-random-topic-name
+```
+
+Try it without sending anything, then install the timers:
+
+```bash
+~/.local/bin/tgsearch promo-health check --state ~/.local/share/tgsearch-watch/watch.sqlite3 --dry-run
+~/.local/bin/tgsearch promo-health summary --state ~/.local/share/tgsearch-watch/watch.sqlite3 --dry-run
+cp deploy/systemd/optional/promobot-health* ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now promobot-health.timer promobot-health-summary.timer
+```
+
+If your server already has its own monitoring, you can call the same command from it, or
+read `~/.local/share/tgsearch-watch/posts-archive-status.json`, which `watch-live` rewrites
+every 5 minutes.
+
 ## Command-line reference
 
 The live commands use your own account; `export` works offline:
@@ -508,8 +582,9 @@ The live commands use your own account; `export` works offline:
 | Mode | Source | Network | Extra deps |
 |------|--------|---------|-----------|
 | `export` | Telegram Desktop "Export chat history" JSON (`result.json`) | none | none |
-| `live`, `chats`, `fetch`, `scan`, `gpu-fetch` | Your own account through Telethon (MTProto) | Telegram only | `telethon` |
+| `live`, `chats`, `fetch`, `scan` | Your own account through Telethon (MTProto) | Telegram only | `telethon` |
 | `promo-menu`, `watch-live`, `watch` | Your account and your bot | Telegram, plus the optional AI command and ntfy | `telethon` |
+| `promo-health` | Service states and the post archive status file | ntfy only | none |
 
 ### Offline, from an export
 
@@ -558,8 +633,8 @@ separately and merges the results by message id. `--limit` applies per chat and 
 ```bash
 tgsearch chats                          # every broadcast channel you belong to
 tgsearch chats --include-groups         # also supergroups and groups
-tgsearch chats 7600 RTX5050 --days 30   # chats with hits, via Telegram's global search
-tgsearch fetch 7600 5050 --discover --days 30 --archive ~/gpu.jsonl
+tgsearch chats "air fryer" --days 30    # chats with hits, via Telegram's global search
+tgsearch fetch "air fryer" --discover --days 30 --archive ~/airfryer.jsonl
 ```
 
 `chats` prints one tab-separated line per chat: ID, kind, `@username` and title. IDs are
@@ -590,11 +665,11 @@ only counted. Supergroups are included because many deal feeds are supergroups;
 `report` reads one or more archives (`-a`, repeatable; overlapping archives are merged by
 chat and message id). `--min-price` / `--max-price` set the plausible band, so accessories
 and typos stay out of the statistics. It writes to
-`$XDG_DATA_HOME/tgsearch/reports/<profile>-<time>/` (or `--out`), all files `0600`:
+`$XDG_DATA_HOME/tgsearch/reports/terms-<time>/` (or `--out`), all files `0600`:
 
 | File | Contents |
 |------|----------|
-| `report.html` | Self-contained page (no scripts, no network): key prices, daily-low chart, cheapest distinct deals, weekday / time-of-month / promotion-date / coupon / store / brand tables |
+| `report.html` | Self-contained page (no scripts, no network): key prices, daily-low chart, cheapest distinct deals, weekday / time-of-month / promotion-date / coupon / store tables |
 | `summary.md` | Mean, median, min and max per target and payment method; per-store table; exclusion counts |
 | `summary.json` | All of the above plus the trend data, machine-readable |
 | `posts.csv` | One row per post: status (`included`, `duplicate`, `excluded`), reason, the original it duplicates and how many hours later, probable-repost group, store, the price used for each method, coupons |
@@ -611,25 +686,11 @@ calendar days (America/Sao_Paulo):
 - **Price thresholds:** for each R$ 50 step, on how many days a post reached it and the
   longest stretch without one, which is how long you might wait.
 - **Coupons:** price stated as needing the coupon, coupon code mentioned, or no coupon.
-- **Stores and brands.**
+- **Stores.**
 
 Deal channels post when a price looks good, so a quiet day means no post, not a high price.
 
-### GPU profile (RX 7600 and RTX 5050)
-
-```bash
-tgsearch gpu-fetch --days 30                         # or --model rx7600 --days 90
-tgsearch gpu-report ~/.local/share/tgsearch/archives/gpu-*.jsonl --days 30
-```
-
-`gpu-fetch` and `gpu-report` are `scan` and `report` with the GPU profile
-(`--profile gpu`). The profile searches for `7600`, `RX7600`, `5050` and `RTX5050`, keeps
-amounts between R$ 700 and R$ 6,000, names the card maker, and applies strict product rules.
-`RX 7600 XT` is a different card and is not counted as an RX 7600 (target it with
-`--model rx7600xt`). `Ryzen 5 7600` is a CPU and is ignored. Posts for notebooks, complete PCs
-and CPU/motherboard combos are excluded (`category_laptop`, `category_prebuilt`,
-`category_bundle`), as are posts that name another GPU (`other_gpu_named`: list posts and
-comparisons) and posts with no recognisable card wording (`category_unknown`).
+### How amounts are read in a study
 
 **Payment methods.** Each amount is labelled from its own line:
 
@@ -652,9 +713,8 @@ at that amount (`price_with_terms`).
 Amounts after `cupom de`, `off`, `desconto`, `cashback` or `frete` are discounts, not prices.
 `com cupom: R$ X` is a price that needs the coupon and is flagged `coupon_applied`. A post with
 two different amounts for the same method is left out for that method (`conflicting_amounts`),
-and amounts outside R$ 700–6,000 are left out (`implausible_amount`). Nothing is guessed
-silently: every rule leaves its mark in the CSVs. These rules apply to every study, not
-only GPUs.
+and amounts outside the `--min-price` / `--max-price` band are left out
+(`implausible_amount`). Nothing is guessed silently: every rule leaves its mark in the CSVs.
 
 **Duplicates.** Two strengths, so that distinct offers are never merged:
 
@@ -710,7 +770,7 @@ Every live command also takes `--session PATH`.
 
 Amounts use a dot as the decimal separator (`2799.00`). Cells that begin with `= + - @` get a
 leading `'` so spreadsheets won't run them as formulas, since message text comes from strangers.
-The GPU report CSVs follow the same rules.
+The study CSVs follow the same rules.
 
 ### How prices are classified
 
@@ -796,8 +856,7 @@ src/tgsearch/
   textutil.py        normalisation, URL canonicalisation
   credentials.py     API ID / hash: environment, then the 0600 file written by `auth`
   archive.py         local JSON Lines archive of fetched messages (0600)
-  profiles.py        study profiles (any terms, or gpu) and the pre-storage offer filter
-  gpu.py             GPU model matching, card vs laptop / PC, card makers
+  profiles.py        study profiles from the user's terms and the pre-storage offer filter
   payment.py         prices per payment method, installments, interest, coupons
   analysis.py        studies: duplicates, probable reposts, statistics, best deals, report files
   trends.py          daily lows, weekdays, time of month, promotion dates, thresholds
@@ -807,7 +866,10 @@ src/tgsearch/
   promo_menu.py      private Telegram menu for managing alerts
   promo_history.py   history searches, channel list and review evidence; sources file
   promo_jobs.py      SQLite job queue between promo-menu and watch-live
-  promo_ai.py        optional AI suggestions and reviews through TGSEARCH_AI_CMD
+  promo_archive.py   180-day local archive of watched posts: full-text search, daily cleanup
+  promo_ai.py        optional AI rule tuning through TGSEARCH_AI_CMD
+  promo_tuning.py    replays a rule over real posts and reports what it catches and misses
+  promo_health.py    optional health alerts through ntfy (promo-health)
   sources/export.py  Telegram Desktop JSON reader
   sources/live.py    Telethon reader: dialogs, global search, per-chat search
 tests/               pytest suite and JSON fixtures
@@ -822,8 +884,8 @@ docs/CHANNELS.md     curated deal channels for a sources file
   detection falls back to store names in the text.
 - Most deal posts quote one price with no payment method (`💵 R$ 1.799`). Those stay
   `unspecified` rather than being assumed to be Pix.
-- Telegram's search is word-based: `RX7600` and `RX 7600` are different queries, so both are
-  sent. A spelling no query covers (say `R X 7600`) is missed.
+- Telegram's search is word-based: `RX7600` and `RX 7600` are different queries. Add the
+  spellings you care about with `--query` (studies) or **Variações de busca** (alerts).
 - Probable-repost grouping needs a store, so posts with unidentified stores are never grouped.
 - How far back you can go depends on the chats: broadcast channels expose their full history,
   but some groups hide messages from before you joined. Posting volume also changes over time,

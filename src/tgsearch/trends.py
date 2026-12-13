@@ -144,7 +144,6 @@ class Trends:
     thresholds: list[tuple[Decimal, int, int]]  # price, days at or under it, longest wait
     coupon: dict[str, dict]
     stores: dict[str, dict]
-    brands: dict[str, dict]
     methods: dict[str, dict]
 
 
@@ -262,7 +261,6 @@ def compute(analysis: Analysis, model: str, step: Decimal = Decimal("50")) -> Tr
         thresholds=thresholds,
         coupon=_split(posts, _coupon_kind),
         stores=_split(posts, lambda p: p.store or "not identified"),
-        brands=_split(posts, lambda p: p.brand or "not identified"),
         methods={m: _summary(v) for m, v in methods.items()},
     )
 
@@ -304,7 +302,6 @@ def to_json(t: Trends) -> dict:
         ],
         "coupon": {k: _summary_json(v) for k, v in t.coupon.items()},
         "stores": {k: _summary_json(v) for k, v in t.stores.items()},
-        "brands": {k: _summary_json(v) for k, v in t.brands.items()},
         "methods": {k: _summary_json(v) for k, v in t.methods.items()},
     }
 
